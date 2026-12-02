@@ -890,7 +890,7 @@ function playAd(btn, seconds, onDone) {
 const RUMMAGE_FREE = 3, RUMMAGE_COST = 5;
 const HELPERS = {
   clerk: { name: "Clerk", icon: "clerk", costs: [60, 150, 400], interval: [8, 5, 3],
-    desc: (lv) => lv === 0 ? "Sells your cheapest item every 8s" : `Sells your cheapest item every ${[8, 5, 3][lv]}s` },
+    desc: (lv) => lv === 0 ? "Sells your cheapest tier-2+ item every 8s (never tier-1 merge fodder)" : `Sells your cheapest tier-2+ item every ${[8, 5, 3][lv]}s (never tier-1 merge fodder)` },
   stock: { name: "Stock Boy", icon: "stock", costs: [120, 300], interval: [25, 18],
     desc: (lv) => lv === 0 ? "Stocks a free item every 25s" : `Stocks a free item every ${[25, 18][lv]}s` },
   charm: { name: "Lucky Charm", icon: "charm", costs: [80, 200, 500],
@@ -1473,8 +1473,10 @@ function drawMotes(dt) {
 let lastTs = performance.now();
 let clerkAcc = 0, stockAcc = 0, saveAcc = 0;
 function clerkSellOnce() {
-  // Sell the cheapest non-golden item; never empty the board completely.
-  const items = S.board.map((it, i) => ({ it, i })).filter((x) => x.it && !x.it.golden);
+  // Sell the cheapest non-golden item of tier 2+; never empty the board completely.
+  // Tier-1 items are merge fodder (cost 5 coins to rummage, sell for only 2), so
+  // the clerk must never auto-sell them, or every rummage loses 3 coins.
+  const items = S.board.map((it, i) => ({ it, i })).filter((x) => x.it && !x.it.golden && x.it.tier >= 2);
   if (!items.length) return false;
   if (items.length === 1 && boardCount() === 1) return false;
   items.sort((a, b) => sellValue(a.it) - sellValue(b.it));
