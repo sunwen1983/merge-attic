@@ -442,6 +442,7 @@
    at 50% for up to 8h, rewarded ads via CrazyGames SDK v3.
    All icons are hand-drawn inline SVG. No emoji anywhere in the UI.
    Merge by tapping two matching items, or drag one onto the other.
+   Drag onto an empty cell to rearrange the board.
    Frame-rate independent: every animation step uses dt (seconds). */
 
 const $ = (id) => document.getElementById(id);
@@ -924,15 +925,17 @@ const RUMMAGE_FREE = 3, RUMMAGE_COST = 5;
 const HELPERS = {
   clerk: { name: "Clerk", icon: "clerk", costs: [60, 150, 400], mult: [1.1, 1.25, 1.5],
     desc: (lv) => {
-      // She NEVER touches the board: every sale YOU make earns her haggling
+      // She only ever ADDS value: every sale YOU make earns her haggling
       // bonus. Leveling her can only ever pay more — it can never eat a merge.
       // (v2 auto-sold "orphan" items, but an orphan today is tomorrow's merge
       // partner the moment you rummage its twin — that is why players still
       // felt the clerk was a tax. Auto-sell is gone for good.)
+      // Describe only what she does NOW — never what she used to do. A new
+      // player has no use for a denial of a mechanic that no longer exists.
       const bonus = Math.round((HELPERS.clerk.mult[Math.max(0, lv - 1)] - 1) * 100);
       return lv === 0
-        ? `Hire her: every sale you make earns +${bonus}% — she never auto-sells, so your merges are always safe`
-        : `Every sale you make earns +${bonus}% (haggling) — she never touches your board`;
+        ? `Hire her: every sale you make earns +${bonus}% (haggling)`
+        : `Every sale you make earns +${bonus}% (haggling)`;
     } },
   stock: { name: "Stock Boy", icon: "stock", costs: [120, 300], interval: [25, 18],
     desc: (lv) => lv === 0 ? "Stocks a free item every 25s" : `Stocks a free item every ${[25, 18][lv]}s` },
@@ -1052,10 +1055,15 @@ function canMerge(a, b) {
   return !!(A && B && a !== b && A.line === B.line && A.tier === B.tier);
 }
 /* Drag-and-drop outcome for a drop on cell `to` (-1 = "not on a cell"):
-   "merge" — the drop merges; "noop" — anything else, board untouched. */
+   "merge" — the drop merges; "move" — the drop lands on an empty cell and
+   the tile slides there (free arrangement); "noop" — anything else, board
+   untouched. */
 function resolveDrop(from, to) {
-  if (from < 0 || to < 0 || from === to) return "noop";
-  return canMerge(from, to) ? "merge" : "noop";
+  if (from < 0 || to < 0 || from >= CELLS || to >= CELLS || from === to) return "noop";
+  if (!S.board[from]) return "noop"; // nothing to drag (also guards out-of-range)
+  if (canMerge(from, to)) return "merge";
+  if (!S.board[to]) return "move";
+  return "noop";
 }
 function tryMerge(a, b) {
   if (!canMerge(a, b)) return false;
@@ -1109,6 +1117,20 @@ function tryMerge(a, b) {
   checkGoal("tier5");
   checkGoal("tier6");
   checkGoal("merges25");
+  saveLocal(); refresh(true);
+  return true;
+}
+/* Free arrangement: slide a tile onto an empty cell. The item object moves
+   as-is (a golden tile stays golden); no merge, no sale, no coins, no combo
+   — a pure move, so the player can group lines however they like (all the
+   cups at the bottom, clocks at the top). Same save + refresh as tryMerge. */
+function tryMove(a, b) {
+  if (a < 0 || b < 0 || a >= CELLS || b >= CELLS || a === b || !S.board[a] || S.board[b]) return false;
+  S.board[b] = S.board[a];
+  S.board[a] = null;
+  if (selected === a) selected = b; // the selection follows the tile
+  SoundFX.pick();
+  flashCell(b, "pop");
   saveLocal(); refresh(true);
   return true;
 }
@@ -1376,7 +1398,7 @@ function renderHint() {
   if (!done.merge) msg = "Drag one treasure onto a matching one — or tap two — to merge them into something better!";
   else if (!done.sell) msg = "Nice merge! Tap an item, then Sell it — or fill a customer order for a bonus.";
   else if (!done.order) msg = "Customers pay extra. Tap a green READY order to deliver the item they want.";
-  else if (!done.clerk) msg = `Save up ${HELPERS.clerk.costs[S.helpers.clerk]} coins and hire the Clerk — every sale you make earns +10%, and she never touches your board.`;
+  else if (!done.clerk) msg = `Save up ${HELPERS.clerk.costs[S.helpers.clerk]} coins and hire the Clerk — every sale you make earns +10%.`;
   else {
     const next = GOALS.find((g) => !S.goals[g.id]);
     msg = next ? `Next goal: ${next.text} (+${next.bonus} coins) — keep merging!` : "Every treasure found. Your attic is a legend!";
@@ -1499,7 +1521,9 @@ function updateDragHover(e) {
   if (hov === drag.hover) return;
   if (drag.hover >= 0) { const prev = cellEl(drag.hover); if (prev) prev.classList.remove("drop-hover"); }
   drag.hover = hov;
-  if (hov >= 0 && canMerge(drag.from, hov)) { const el = cellEl(hov); if (el) el.classList.add("drop-hover"); }
+  // A mergeable tile OR an empty cell is a valid drop target: both glow gold
+  // while hovered. (Mergeable tiles also pulse green via paintDragTargets.)
+  if (hov >= 0 && (canMerge(drag.from, hov) || !S.board[hov])) { const el = cellEl(hov); if (el) el.classList.add("drop-hover"); }
 }
 function endDragCleanup() {
   if (!drag) return;
@@ -1539,6 +1563,9 @@ function onDragEnd(e) {
   if (outcome === "merge") {
     selected = -1;
     if (tryMerge(from, to)) return; // tryMerge saves + refreshes
+  } else if (outcome === "move") {
+    selected = -1;
+    if (tryMove(from, to)) return; // tryMove saves + refreshes
   } else if (to >= 0 && S.board[to]) {
     SoundFX.denied(); // dropped on a real item that cannot merge — soft "no"
   }
@@ -1612,9 +1639,9 @@ function showHelp() {
     <p style="text-align:left"><b>Grandma Rose left you her attic</b> — and a little shop sign. Dust off what you find, merge it into treasures, and sell them to collectors who remember what these things are worth.</p>
     <div class="helpsteps">
       <div>${ICONS.crate()}<span><b>Rummage</b> to pull dusty treasures from the attic onto your board. Your first 3 rummages are free.</span></div>
-      <div>${ICONS.sparkle()}<span><b>Tap two matching items — or drag one onto the other</b> to merge them into a higher tier. Higher tiers sell for much more.</span></div>
+      <div>${ICONS.sparkle()}<span><b>Tap two matching items — or drag one onto the other</b> to merge them into a higher tier. Drag a tile onto an empty spot to move it anywhere. Higher tiers sell for much more.</span></div>
       <div>${ICONS.order()}<span><b>Fill customer orders</b> for bonus coins — tap a green READY order to deliver.</span></div>
-      <div>${ICONS.clerk()}<span><b>Hire helpers</b> — the Clerk makes every sale worth more (she never auto-sells, so your merges are always safe), the Stock Boy restocks, and the Lucky Charm raises your golden odds. They keep working while you are away.</span></div>
+      <div>${ICONS.clerk()}<span><b>Hire helpers</b> — the Clerk makes every sale worth more, the Stock Boy restocks, and the Lucky Charm raises your golden odds. They keep working while you are away.</span></div>
     </div>
     <div class="mrow"><button class="btn brass" id="helpOk">Start merging!</button></div>`);
   $("helpOk").addEventListener("click", closeModal);
@@ -1684,9 +1711,8 @@ function loop(ts) {
   const dt = Math.min(0.1, (ts - lastTs) / 1000);
   lastTs = ts;
   drawMotes(dt);
-  // Helper timers (progress bars + firing). The clerk has no timer any more:
-  // she never auto-sells, so there is nothing to count down — her haggling
-  // bonus applies the moment YOU sell something (see saleValue).
+  // Helper timers (progress bars + firing). The clerk has no timer: her
+  // haggling bonus applies the moment YOU sell something (see saleValue).
   if (S.helpers.stock > 0) {
     const iv = HELPERS.stock.interval[S.helpers.stock - 1];
     stockAcc += dt;
