@@ -154,6 +154,22 @@
     background:#efe0bd; border:2px dashed #d9c49a;
     display:flex; align-items:center; justify-content:center;
     transition:transform .08s, background .15s, border-color .15s;
+    /* Drag-and-drop owns the pointer on tiles: no scroll, no text selection. */
+    touch-action:none; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none;
+  }
+  .cell.dragging{ opacity:.35; }
+  .cell.drop-hover{
+    border-color:var(--gold);
+    box-shadow:0 0 0 3px rgba(232,169,28,.55), 0 2px 8px rgba(61,43,31,.2);
+    transform:scale(1.08);
+  }
+  /* Ghost tile that follows the pointer during a drag. Lives in .board-wrap
+     (positioned ancestor), pointer-events:none so elementFromPoint sees the
+     cell underneath. */
+  .drag-ghost{
+    position:absolute; z-index:9; pointer-events:none; margin:0;
+    transform:translate(-50%,-50%);
+    box-shadow:0 8px 18px rgba(0,0,0,.35); opacity:.95;
   }
   .cell.empty{ cursor:default; }
   .cell.filled{ background:var(--paper); border:2px solid #e0cda6; box-shadow:0 2px 5px rgba(61,43,31,.12); cursor:pointer; }
@@ -421,10 +437,11 @@
 "use strict";
 /* ================= Merge Attic — M1 =================
    Merge-2 board (5x4) + idle shop tycoon. Three 6-tier antique lines,
-   customer orders, helpers (auto-sell / auto-stock), golden variants
+   customer orders, helpers (clerk haggling / auto-stock), golden variants
    (2% merge chance, 5x value, 18-piece collection), offline earnings
    at 50% for up to 8h, rewarded ads via CrazyGames SDK v3.
    All icons are hand-drawn inline SVG. No emoji anywhere in the UI.
+   Merge by tapping two matching items, or drag one onto the other.
    Frame-rate independent: every animation step uses dt (seconds). */
 
 const $ = (id) => document.getElementById(id);
@@ -447,6 +464,10 @@ const LINES = [
 const lineOf = (id) => LINES.find((l) => l.id === id);
 const tierName = (line, tier) => lineOf(line).tiers[tier - 1];
 const sellValue = (it) => SELL[it.tier] * (it.golden ? GOLDEN_MULT : 1);
+function clerkMult() { return S.helpers.clerk > 0 ? HELPERS.clerk.mult[S.helpers.clerk - 1] : 1; }
+/* What the player actually pockets for a sale: base value + the clerk's
+   haggling bonus. The clerk only ever ADDS value — she never removes items. */
+function saleValue(it) { return Math.round(sellValue(it) * clerkMult()); }
 
 /* ---------- story: one line of lore per golden treasure ---------- */
 const LORE = {
@@ -592,11 +613,17 @@ function loadLocal() {
     const fresh = freshState();
     S = Object.assign(fresh, d);
     S.board = d.board.map((it) => (it && it.line && it.tier) ? it : null);
-    S.helpers = Object.assign(fresh.helpers, d.helpers || {});
-    S.stats = Object.assign(fresh.stats, d.stats || {});
-    S.goals = Object.assign(fresh.goals, d.goals || {});
-    S.daily = Object.assign(fresh.daily, d.daily || {});
-    S.flags = Object.assign(fresh.flags, d.flags || {});
+    // Merge nested objects onto FRESH defaults, not onto `fresh` itself:
+    // Object.assign(fresh, d) above already overwrote fresh.helpers etc. with
+    // the save's (possibly partial) objects, so merging into them would keep
+    // missing keys undefined instead of defaulting them.
+    const def = freshState();
+    S.helpers = Object.assign(def.helpers, d.helpers || {});
+    S.stats = Object.assign(def.stats, d.stats || {});
+    S.goals = Object.assign(def.goals, d.goals || {});
+    S.daily = Object.assign(def.daily, d.daily || {});
+    S.flags = Object.assign(def.flags, d.flags || {});
+    S.ads = Object.assign(def.ads, d.ads || {});
     S.orders = Array.isArray(d.orders) ? d.orders.slice(0, 3) : [null, null, null];
     while (S.orders.length < 3) S.orders.push(null);
     S.orderTimers = Array.isArray(d.orderTimers) ? d.orderTimers.slice(0, 3) : [0, 0, 0];
@@ -895,13 +922,17 @@ function playAd(btn, seconds, onDone) {
 /* ---------- economy ---------- */
 const RUMMAGE_FREE = 3, RUMMAGE_COST = 5;
 const HELPERS = {
-  clerk: { name: "Clerk", icon: "clerk", costs: [60, 150, 400], interval: [8, 6, 5], mult: [1, 1.25, 1.5],
+  clerk: { name: "Clerk", icon: "clerk", costs: [60, 150, 400], mult: [1.1, 1.25, 1.5],
     desc: (lv) => {
-      // Level-ups raise the sale price (haggling), never the aggression: the
-      // clerk only ever sells spare items, so selling faster is pure profit.
-      const i = Math.max(0, lv - 1);
-      const bonus = HELPERS.clerk.mult[i] > 1 ? `, +${Math.round((HELPERS.clerk.mult[i] - 1) * 100)}% haggling` : "";
-      return `Sells a spare (unpaired) tier-2+ item every ${HELPERS.clerk.interval[i]}s${bonus} — never breaks a merge pair`;
+      // She NEVER touches the board: every sale YOU make earns her haggling
+      // bonus. Leveling her can only ever pay more — it can never eat a merge.
+      // (v2 auto-sold "orphan" items, but an orphan today is tomorrow's merge
+      // partner the moment you rummage its twin — that is why players still
+      // felt the clerk was a tax. Auto-sell is gone for good.)
+      const bonus = Math.round((HELPERS.clerk.mult[Math.max(0, lv - 1)] - 1) * 100);
+      return lv === 0
+        ? `Hire her: every sale you make earns +${bonus}% — she never auto-sells, so your merges are always safe`
+        : `Every sale you make earns +${bonus}% (haggling) — she never touches your board`;
     } },
   stock: { name: "Stock Boy", icon: "stock", costs: [120, 300], interval: [25, 18],
     desc: (lv) => lv === 0 ? "Stocks a free item every 25s" : `Stocks a free item every ${[25, 18][lv]}s` },
@@ -949,9 +980,13 @@ function checkGoal(id) {
   refresh(true);
 }
 function offlineRatePerSec() {
-  // Estimate: clerk auto-sells (avg low-tier value ~6) on its interval + passing trade.
+  // While you are away the shop still trades: the clerk minds the counter
+  // for passing collectors (pure coins — no board items are ever touched)
+  // plus the Stock Boy's steady restocking.
+  // Clerk while-away rates keep v2's offline economy exactly: they are the
+  // old auto-sell yields (avg value x haggling / interval) as a flat rate.
   let r = 0.3;
-  if (S.helpers.clerk > 0) r += 6 * HELPERS.clerk.mult[S.helpers.clerk - 1] / HELPERS.clerk.interval[S.helpers.clerk - 1];
+  if (S.helpers.clerk > 0) r += [0, 0.75, 1.25, 1.8][S.helpers.clerk];
   if (S.helpers.stock > 0) r += 1.5 / HELPERS.stock.interval[S.helpers.stock - 1];
   return r;
 }
@@ -1010,10 +1045,21 @@ function rummage(free) {
   saveLocal(); refresh(true);
   return true;
 }
-function tryMerge(a, b) {
+/* Pure merge check shared by tap-to-merge and drag-and-drop: same line,
+   same tier, two different filled cells. Tier-6 pairs are a masterpiece sale. */
+function canMerge(a, b) {
   const A = S.board[a], B = S.board[b];
-  if (!A || !B || a === b) return false;
-  if (A.line !== B.line || A.tier !== B.tier) return false;
+  return !!(A && B && a !== b && A.line === B.line && A.tier === B.tier);
+}
+/* Drag-and-drop outcome for a drop on cell `to` (-1 = "not on a cell"):
+   "merge" — the drop merges; "noop" — anything else, board untouched. */
+function resolveDrop(from, to) {
+  if (from < 0 || to < 0 || from === to) return "noop";
+  return canMerge(from, to) ? "merge" : "noop";
+}
+function tryMerge(a, b) {
+  if (!canMerge(a, b)) return false;
+  const A = S.board[a], B = S.board[b];
   // Masterpiece: two max-tier items become a collector sale.
   if (A.tier === 6) {
     S.board[a] = null; S.board[b] = null;
@@ -1070,7 +1116,7 @@ function sellSelected() {
   if (selected < 0) return;
   const it = S.board[selected];
   if (!it) { selected = -1; refresh(true); return; }
-  const v = sellValue(it);
+  const v = saleValue(it);
   S.board[selected] = null;
   gain(v);
   S.stats.sells++;
@@ -1141,11 +1187,12 @@ function shakeBoard() {
   if (!w) return;
   w.classList.remove("shake"); void w.offsetWidth; w.classList.add("shake");
 }
-/* Sell every dusty tier-1 find at once — board-space relief valve. */
+/* Sell every dusty tier-1 find at once — board-space relief valve.
+   The clerk's haggling bonus applies here too. */
 function sellTierOnes() {
   let n = 0, total = 0;
   S.board.forEach((it, i) => {
-    if (it && it.tier === 1 && !it.golden) { n++; total += SELL[1]; S.board[i] = null; }
+    if (it && it.tier === 1 && !it.golden) { n++; total += saleValue(it); S.board[i] = null; }
   });
   if (!n) { SoundFX.denied(); toast("No dusty tier-1 finds to sell"); return; }
   gain(total);
@@ -1198,6 +1245,7 @@ function renderBoard() {
       c.className = "cell empty";
       c.dataset.i = i;
       c.addEventListener("click", () => onCell(i));
+      c.addEventListener("pointerdown", (e) => onCellPointerDown(e, i));
       b.appendChild(c);
     }
   }
@@ -1227,16 +1275,17 @@ function renderBoard() {
 function renderSelBar() {
   const bar = $("selBar");
   if (selected < 0 || !S.board[selected]) {
-    bar.innerHTML = `<div class="sinfo"><b>Tap an item to select it</b><span>Tap a matching item to merge — higher tiers sell for more.</span></div>`;
+    bar.innerHTML = `<div class="sinfo"><b>Tap an item to select it</b><span>Tap a matching item — or drag one onto it — to merge. Higher tiers sell for more.</span></div>`;
     return;
   }
   const it = S.board[selected];
   const line = lineOf(it.line);
+  const bonusPct = S.helpers.clerk > 0 ? Math.round((clerkMult() - 1) * 100) : 0;
   bar.innerHTML = `
     <div class="thumb" style="background:${line.bg}">${itemSVG(it.line, it.tier)}</div>
     <div class="sinfo"><b>${it.golden ? "Golden " : ""}${tierName(it.line, it.tier)}</b>
-    <span>${line.name} · Tier ${it.tier} of 6 · Sells for ${fmt(sellValue(it))} coins${it.golden ? " · 5x golden!" : ""}</span></div>
-    <button class="btn green small" id="sellBtn">${ICONS.tag()} Sell ${fmt(sellValue(it))}</button>`;
+    <span>${line.name} · Tier ${it.tier} of 6 · Sells for ${fmt(saleValue(it))} coins${bonusPct ? ` · Clerk +${bonusPct}%` : ""}${it.golden ? " · 5x golden!" : ""}</span></div>
+    <button class="btn green small" id="sellBtn">${ICONS.tag()} Sell ${fmt(saleValue(it))}</button>`;
   $("sellBtn").addEventListener("click", (e) => { e.stopPropagation(); sellSelected(); });
 }
 function renderOrders() {
@@ -1264,7 +1313,7 @@ function renderOrders() {
 }
 function renderHelpers() {
   const wrap = $("helpers");
-  $("helpersTitle").innerHTML = `${ICONS.clerk()} Helpers & Upgrades <span class="count">they work while you play — and while you are away</span>`;
+  $("helpersTitle").innerHTML = `${ICONS.clerk()} Helpers & Upgrades <span class="count">they pay off while you play — and while you are away</span>`;
   wrap.innerHTML = "";
   for (const key of ["clerk", "stock", "charm"]) {
     const h = HELPERS[key];
@@ -1277,7 +1326,7 @@ function renderHelpers() {
       <div class="sic">${ICONS[h.icon]()}</div>
       <div class="sinfo"><b>${h.name}<span class="lvl">Lv ${lv}</span></b>
         <span>${h.desc(lv)}</span>
-        ${key !== "charm" && lv > 0 ? `<div class="pbar"><i id="pb-${key}"></i></div>` : ""}
+        ${key === "stock" && lv > 0 ? `<div class="pbar"><i id="pb-${key}"></i></div>` : ""}
       </div>
       <button class="btn brass small buy" data-h="${key}" ${maxed || !afford ? "disabled" : ""}>
         ${maxed ? "Max" : `${ICONS.coin()} ${fmt(h.costs[lv])}`}
@@ -1324,10 +1373,10 @@ function renderHint() {
   const hint = $("hintBar");
   const done = S.goals;
   let msg;
-  if (!done.merge) msg = "Tap two matching treasures to merge them into something better!";
+  if (!done.merge) msg = "Drag one treasure onto a matching one — or tap two — to merge them into something better!";
   else if (!done.sell) msg = "Nice merge! Tap an item, then Sell it — or fill a customer order for a bonus.";
   else if (!done.order) msg = "Customers pay extra. Tap a green READY order to deliver the item they want.";
-  else if (!done.clerk) msg = `Save up ${HELPERS.clerk.costs[S.helpers.clerk]} coins and hire the Clerk — she sells for you automatically.`;
+  else if (!done.clerk) msg = `Save up ${HELPERS.clerk.costs[S.helpers.clerk]} coins and hire the Clerk — every sale you make earns +10%, and she never touches your board.`;
   else {
     const next = GOALS.find((g) => !S.goals[g.id]);
     msg = next ? `Next goal: ${next.text} (+${next.bonus} coins) — keep merging!` : "Every treasure found. Your attic is a legend!";
@@ -1378,8 +1427,18 @@ function refresh(light) {
   if (!light) saveLocal();
 }
 
-/* ---------- input ---------- */
+/* ---------- input: tap to select/merge + drag-and-drop ---------- */
+/* Drag-and-drop runs on Pointer Events, so one code path covers mouse and
+   touch. A press that moves < 8px is still a tap — the click handler runs
+   as before. A real drag lifts a ghost tile that follows the pointer;
+   cells that would accept it glow green, the hovered one glows gold;
+   dropping on anything else snaps back with no state change. */
+let suppressClick = false;   // a drag ends with a click under the pointer — swallow it
+let drag = null;             // active drag: { from, startX, startY, moved, ghost, hover }
+const DRAG_START_PX = 8;
+
 function onCell(i) {
+  if (suppressClick) { suppressClick = false; return; }
   const it = S.board[i];
   if (selected < 0) {
     if (!it) return;
@@ -1392,6 +1451,106 @@ function onCell(i) {
   if (it && tryMerge(selected, i)) { selected = -1; return; }
   if (it) { selected = i; refresh(true); return; }
   selected = -1; refresh(true);
+}
+function cellEl(i) { return document.querySelector(`.cell[data-i="${i}"]`); }
+function dragTargets(from) {
+  const out = [];
+  S.board.forEach((it, i) => { if (i !== from && canMerge(from, i)) out.push(i); });
+  return out;
+}
+function paintDragTargets() {
+  // Re-paint on every move: the game loop may re-render the board mid-drag
+  // (order refill / Stock Boy) and wipe the highlight classes.
+  const targets = new Set(dragTargets(drag.from));
+  document.querySelectorAll(".cell").forEach((el) => {
+    el.classList.toggle("match", targets.has(parseInt(el.dataset.i, 10)));
+  });
+}
+function moveGhost(e) {
+  if (!drag || !drag.ghost) return;
+  const wr = document.querySelector(".board-wrap").getBoundingClientRect();
+  drag.ghost.style.left = (e.clientX - wr.left) + "px";
+  drag.ghost.style.top = (e.clientY - wr.top) + "px";
+}
+function startDragVisual(e) {
+  const src = cellEl(drag.from);
+  if (!src) return;
+  selected = -1;
+  renderSelBar();
+  const ghost = document.createElement("div");
+  ghost.className = src.className + " drag-ghost";
+  ghost.innerHTML = src.innerHTML;
+  const r = src.getBoundingClientRect();
+  ghost.style.width = r.width + "px";
+  ghost.style.height = r.height + "px";
+  document.querySelector(".board-wrap").appendChild(ghost);
+  drag.ghost = ghost;
+  src.classList.add("dragging");
+  paintDragTargets();
+  moveGhost(e);
+}
+function dragHoverCell(e) {
+  const el = document.elementFromPoint(e.clientX, e.clientY);
+  const cell = el ? el.closest(".cell") : null;
+  return cell ? parseInt(cell.dataset.i, 10) : -1;
+}
+function updateDragHover(e) {
+  const hov = dragHoverCell(e);
+  if (hov === drag.hover) return;
+  if (drag.hover >= 0) { const prev = cellEl(drag.hover); if (prev) prev.classList.remove("drop-hover"); }
+  drag.hover = hov;
+  if (hov >= 0 && canMerge(drag.from, hov)) { const el = cellEl(hov); if (el) el.classList.add("drop-hover"); }
+}
+function endDragCleanup() {
+  if (!drag) return;
+  if (drag.ghost) drag.ghost.remove();
+  document.querySelectorAll(".cell").forEach((el) => el.classList.remove("match", "drop-hover", "dragging"));
+}
+function onCellPointerDown(e, i) {
+  if (!S.board[i]) return;
+  if (e.pointerType === "mouse" && e.button !== 0) return;
+  drag = { from: i, startX: e.clientX, startY: e.clientY, moved: false, ghost: null, hover: -1 };
+  window.addEventListener("pointermove", onDragMove);
+  window.addEventListener("pointerup", onDragEnd, { once: true });
+  window.addEventListener("pointercancel", onDragCancel, { once: true });
+}
+function onDragMove(e) {
+  if (!drag) return;
+  if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < DRAG_START_PX) return;
+  if (!drag.moved) { drag.moved = true; startDragVisual(e); }
+  moveGhost(e);
+  paintDragTargets();
+  updateDragHover(e);
+}
+function onDragEnd(e) {
+  window.removeEventListener("pointermove", onDragMove);
+  window.removeEventListener("pointercancel", onDragCancel);
+  if (!drag) return;
+  if (!drag.moved) { drag = null; return; } // a tap — let the click handler run
+  suppressClick = true; // a click fires under the pointer after every drag
+  // Safety net: if that click never arrives (pointer released off-window),
+  // don't swallow the player's next real tap forever.
+  setTimeout(() => { suppressClick = false; }, 350);
+  const to = dragHoverCell(e);
+  const outcome = resolveDrop(drag.from, to);
+  const from = drag.from;
+  endDragCleanup();
+  drag = null;
+  if (outcome === "merge") {
+    selected = -1;
+    if (tryMerge(from, to)) return; // tryMerge saves + refreshes
+  } else if (to >= 0 && S.board[to]) {
+    SoundFX.denied(); // dropped on a real item that cannot merge — soft "no"
+  }
+  refresh(true);
+}
+function onDragCancel() {
+  window.removeEventListener("pointermove", onDragMove);
+  window.removeEventListener("pointerup", onDragEnd);
+  if (!drag) return;
+  endDragCleanup();
+  drag = null;
+  refresh(true);
 }
 
 /* ---------- modals ---------- */
@@ -1453,9 +1612,9 @@ function showHelp() {
     <p style="text-align:left"><b>Grandma Rose left you her attic</b> — and a little shop sign. Dust off what you find, merge it into treasures, and sell them to collectors who remember what these things are worth.</p>
     <div class="helpsteps">
       <div>${ICONS.crate()}<span><b>Rummage</b> to pull dusty treasures from the attic onto your board. Your first 3 rummages are free.</span></div>
-      <div>${ICONS.sparkle()}<span><b>Tap two matching items</b> to merge them into a higher tier. Higher tiers sell for much more.</span></div>
+      <div>${ICONS.sparkle()}<span><b>Tap two matching items — or drag one onto the other</b> to merge them into a higher tier. Higher tiers sell for much more.</span></div>
       <div>${ICONS.order()}<span><b>Fill customer orders</b> for bonus coins — tap a green READY order to deliver.</span></div>
-      <div>${ICONS.clerk()}<span><b>Hire helpers</b> — the Clerk sells for you, the Stock Boy restocks, and the Lucky Charm raises your golden odds. They keep working while you are away.</span></div>
+      <div>${ICONS.clerk()}<span><b>Hire helpers</b> — the Clerk makes every sale worth more (she never auto-sells, so your merges are always safe), the Stock Boy restocks, and the Lucky Charm raises your golden odds. They keep working while you are away.</span></div>
     </div>
     <div class="mrow"><button class="btn brass" id="helpOk">Start merging!</button></div>`);
   $("helpOk").addEventListener("click", closeModal);
@@ -1511,35 +1670,7 @@ function drawMotes(dt) {
 
 /* ---------- game loop (dt-based) ---------- */
 let lastTs = performance.now();
-let clerkAcc = 0, stockAcc = 0, saveAcc = 0;
-function clerkSellOnce() {
-  // Sell ONLY a spare item: one with no merge partner on the board, that no
-  // open customer order wants. Tier-1 items are merge fodder (cost 5 coins to
-  // rummage, sell for only 2), goldens are collection pieces — never sell
-  // either. Selling a paired item destroys a merge the player built, and
-  // selling faster only destroyed more — that is why leveling the clerk used
-  // to feel like a punishment. Now a higher level means a better price.
-  const mult = HELPERS.clerk.mult[S.helpers.clerk - 1] || 1;
-  const counts = {};
-  S.board.forEach((it) => { if (it) counts[it.line + "-" + it.tier] = (counts[it.line + "-" + it.tier] || 0) + 1; });
-  const wanted = new Set(S.orders.filter(Boolean).map((o) => o.line + "-" + o.tier));
-  const items = S.board.map((it, i) => ({ it, i })).filter((x) =>
-    x.it && !x.it.golden && x.it.tier >= 2 &&
-    counts[x.it.line + "-" + x.it.tier] === 1 &&
-    !wanted.has(x.it.line + "-" + x.it.tier));
-  if (!items.length) return false;
-  if (boardCount() === 1) return false; // never empty the board completely
-  items.sort((a, b) => sellValue(a.it) - sellValue(b.it));
-  const pick = items[0];
-  const v = Math.round(sellValue(pick.it) * mult);
-  S.board[pick.i] = null;
-  gain(v);
-  S.stats.sells++;
-  checkGoal("sell");
-  floatText(pick.i, `+${fmt(v)}`);
-  if (selected === pick.i) selected = -1;
-  return true;
-}
+let stockAcc = 0, saveAcc = 0;
 function stockOnce() {
   const empt = emptyCells();
   if (!empt.length) return false;
@@ -1553,14 +1684,9 @@ function loop(ts) {
   const dt = Math.min(0.1, (ts - lastTs) / 1000);
   lastTs = ts;
   drawMotes(dt);
-  // Helper timers (progress bars + firing).
-  if (S.helpers.clerk > 0) {
-    const iv = HELPERS.clerk.interval[S.helpers.clerk - 1];
-    clerkAcc += dt;
-    const bar = $("pb-clerk");
-    if (bar) bar.style.width = Math.min(100, (clerkAcc / iv) * 100) + "%";
-    if (clerkAcc >= iv) { clerkAcc = 0; if (clerkSellOnce()) refresh(true); }
-  }
+  // Helper timers (progress bars + firing). The clerk has no timer any more:
+  // she never auto-sells, so there is nothing to count down — her haggling
+  // bonus applies the moment YOU sell something (see saleValue).
   if (S.helpers.stock > 0) {
     const iv = HELPERS.stock.interval[S.helpers.stock - 1];
     stockAcc += dt;
