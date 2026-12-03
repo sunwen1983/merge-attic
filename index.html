@@ -306,6 +306,8 @@
   .coll .citem.got{ background:linear-gradient(180deg,#fff6d8,#ffe9a8); border-color:var(--gold); }
   .coll .citem.miss{ opacity:.55; }
   .coll .citem.miss svg{ filter:grayscale(1); opacity:.5; }
+  .collbar{ height:9px; background:#eadfc6; border-radius:99px; overflow:hidden; margin:2px 0 9px; }
+  .collbar i{ display:block; height:100%; width:0%; background:linear-gradient(90deg,var(--brass-light),var(--gold)); border-radius:99px; transition:width .4s; }
 
   /* ---------- footer / stats ---------- */
   .stats{ display:flex; flex-wrap:wrap; gap:8px 18px; font-size:12.5px; font-weight:700; color:var(--ink-soft); }
@@ -398,6 +400,7 @@
       </div>
       <div class="panel">
         <h2 id="collTitle"></h2>
+        <div class="collbar" id="collBar"><i></i></div>
         <div class="coll" id="coll"></div>
       </div>
       <div class="panel">
@@ -566,6 +569,7 @@ function freshState() {
       tier5: false, tier6: false, merges25: false, orders10: false, coins1000: false, line: false },
     daily: { last: "", streak: 0 },   // daily bonus: last claim date string, current streak
     maxTier: 1, lastSeen: Date.now(), sound: true,
+    flags: { collDone: false, rateAsked: false }, // one-time celebrations (full collection, rate prompt)
     ads: { stock: 0 },           // last free-stock ad timestamp
     seenHelp: false,
   };
@@ -573,6 +577,7 @@ function freshState() {
 let S = freshState();
 let selected = -1;               // selected board cell index, -1 = none
 let sellMode = false;
+let combo = 0, lastMergeAt = 0;  // merge combo: rapid merges in a row (runtime only, not saved)
 
 function saveLocal() {
   S.lastSeen = Date.now();
@@ -591,6 +596,7 @@ function loadLocal() {
     S.stats = Object.assign(fresh.stats, d.stats || {});
     S.goals = Object.assign(fresh.goals, d.goals || {});
     S.daily = Object.assign(fresh.daily, d.daily || {});
+    S.flags = Object.assign(fresh.flags, d.flags || {});
     S.orders = Array.isArray(d.orders) ? d.orders.slice(0, 3) : [null, null, null];
     while (S.orders.length < 3) S.orders.push(null);
     S.orderTimers = Array.isArray(d.orderTimers) ? d.orderTimers.slice(0, 3) : [0, 0, 0];
@@ -889,8 +895,14 @@ function playAd(btn, seconds, onDone) {
 /* ---------- economy ---------- */
 const RUMMAGE_FREE = 3, RUMMAGE_COST = 5;
 const HELPERS = {
-  clerk: { name: "Clerk", icon: "clerk", costs: [60, 150, 400], interval: [8, 5, 3],
-    desc: (lv) => lv === 0 ? "Sells your cheapest tier-2+ item every 8s (never tier-1 merge fodder)" : `Sells your cheapest tier-2+ item every ${[8, 5, 3][lv]}s (never tier-1 merge fodder)` },
+  clerk: { name: "Clerk", icon: "clerk", costs: [60, 150, 400], interval: [8, 6, 5], mult: [1, 1.25, 1.5],
+    desc: (lv) => {
+      // Level-ups raise the sale price (haggling), never the aggression: the
+      // clerk only ever sells spare items, so selling faster is pure profit.
+      const i = Math.max(0, lv - 1);
+      const bonus = HELPERS.clerk.mult[i] > 1 ? `, +${Math.round((HELPERS.clerk.mult[i] - 1) * 100)}% haggling` : "";
+      return `Sells a spare (unpaired) tier-2+ item every ${HELPERS.clerk.interval[i]}s${bonus} — never breaks a merge pair`;
+    } },
   stock: { name: "Stock Boy", icon: "stock", costs: [120, 300], interval: [25, 18],
     desc: (lv) => lv === 0 ? "Stocks a free item every 25s" : `Stocks a free item every ${[25, 18][lv]}s` },
   charm: { name: "Lucky Charm", icon: "charm", costs: [80, 200, 500],
@@ -939,7 +951,7 @@ function checkGoal(id) {
 function offlineRatePerSec() {
   // Estimate: clerk auto-sells (avg low-tier value ~6) on its interval + passing trade.
   let r = 0.3;
-  if (S.helpers.clerk > 0) r += 6 / HELPERS.clerk.interval[S.helpers.clerk - 1];
+  if (S.helpers.clerk > 0) r += 6 * HELPERS.clerk.mult[S.helpers.clerk - 1] / HELPERS.clerk.interval[S.helpers.clerk - 1];
   if (S.helpers.stock > 0) r += 1.5 / HELPERS.stock.interval[S.helpers.stock - 1];
   return r;
 }
@@ -1022,6 +1034,16 @@ function tryMerge(a, b) {
   S.board[b] = { line: A.line, tier: nt, golden };
   S.stats.merges++;
   S.maxTier = Math.max(S.maxTier, nt);
+  // Merge combo: merges within 6s of each other build a streak — active
+  // play pays a small bonus (cap +20), so a busy board feels rewarding.
+  const nowMs = Date.now();
+  combo = (nowMs - lastMergeAt < 6000) ? combo + 1 : 1;
+  lastMergeAt = nowMs;
+  if (combo >= 2) {
+    const bonus = Math.min(20, (combo - 1) * 2);
+    gain(bonus);
+    floatText(b, `Combo x${combo} +${bonus}`);
+  }
   SoundFX.merge(nt);
   flashCell(b, "pop");
   burst(b, golden ? "golden" : "merge");
@@ -1269,6 +1291,12 @@ function renderColl() {
   const wrap = $("coll");
   const got = Object.keys(S.goldens).length;
   $("collTitle").innerHTML = `${ICONS.sparkle()} Golden Collection <span class="count">${got} / 18 found</span>`;
+  $("collBar").querySelector("i").style.width = `${(got / 18) * 100}%`;
+  if (got === 18 && !S.flags.collDone) {
+    S.flags.collDone = true;
+    toast("Golden Collection complete — all 18 treasures!");
+    SoundFX.jingle();
+  }
   wrap.innerHTML = "";
   for (const line of LINES) {
     for (let t = 1; t <= 6; t++) {
@@ -1373,13 +1401,25 @@ function showModal(html) {
 function closeModal() { $("modalRoot").innerHTML = ""; }
 function showGoldenModal(line, tier) {
   const key = `${line}-${tier}`;
+  // First golden ever: the most delightful moment in the game — ask once,
+  // politely, for an itch.io rating (the shop has 0 ratings so far).
+  const firstEver = S.stats.goldens === 1 && !S.flags.rateAsked;
+  if (firstEver) S.flags.rateAsked = true;
   showModal(`
     <div class="bigicon">${itemSVG(line, tier)}</div>
     <h2>Golden ${tierName(line, tier)}!</h2>
     <p>A rare <b>golden treasure</b> appeared from your merge! Golden items sell for <b>5x</b> the normal price and join your Golden Collection.</p>
     <p class="lore">"${LORE[key]}"</p>
-    <div class="mrow"><button class="btn brass" id="gmOk">Wonderful!</button></div>`);
+    ${firstEver ? `<p>Enjoying the attic? A rating on itch.io helps other players find the shop.</p>` : ""}
+    <div class="mrow">
+      ${firstEver ? `<button class="btn green" id="gmRate">Rate on itch.io</button>` : ""}
+      <button class="btn brass" id="gmOk">Wonderful!</button>
+    </div>`);
   $("gmOk").addEventListener("click", closeModal);
+  if (firstEver) $("gmRate").addEventListener("click", () => {
+    window.open("https://sunwen1983.itch.io/merge-attic-cozy-antique-shop", "_blank");
+    closeModal();
+  });
 }
 function showLoreModal(line, tier) {
   const key = `${line}-${tier}`;
@@ -1473,15 +1513,25 @@ function drawMotes(dt) {
 let lastTs = performance.now();
 let clerkAcc = 0, stockAcc = 0, saveAcc = 0;
 function clerkSellOnce() {
-  // Sell the cheapest non-golden item of tier 2+; never empty the board completely.
-  // Tier-1 items are merge fodder (cost 5 coins to rummage, sell for only 2), so
-  // the clerk must never auto-sell them, or every rummage loses 3 coins.
-  const items = S.board.map((it, i) => ({ it, i })).filter((x) => x.it && !x.it.golden && x.it.tier >= 2);
+  // Sell ONLY a spare item: one with no merge partner on the board, that no
+  // open customer order wants. Tier-1 items are merge fodder (cost 5 coins to
+  // rummage, sell for only 2), goldens are collection pieces — never sell
+  // either. Selling a paired item destroys a merge the player built, and
+  // selling faster only destroyed more — that is why leveling the clerk used
+  // to feel like a punishment. Now a higher level means a better price.
+  const mult = HELPERS.clerk.mult[S.helpers.clerk - 1] || 1;
+  const counts = {};
+  S.board.forEach((it) => { if (it) counts[it.line + "-" + it.tier] = (counts[it.line + "-" + it.tier] || 0) + 1; });
+  const wanted = new Set(S.orders.filter(Boolean).map((o) => o.line + "-" + o.tier));
+  const items = S.board.map((it, i) => ({ it, i })).filter((x) =>
+    x.it && !x.it.golden && x.it.tier >= 2 &&
+    counts[x.it.line + "-" + x.it.tier] === 1 &&
+    !wanted.has(x.it.line + "-" + x.it.tier));
   if (!items.length) return false;
-  if (items.length === 1 && boardCount() === 1) return false;
+  if (boardCount() === 1) return false; // never empty the board completely
   items.sort((a, b) => sellValue(a.it) - sellValue(b.it));
   const pick = items[0];
-  const v = sellValue(pick.it);
+  const v = Math.round(sellValue(pick.it) * mult);
   S.board[pick.i] = null;
   gain(v);
   S.stats.sells++;
