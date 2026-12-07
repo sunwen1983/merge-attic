@@ -3,8 +3,8 @@
 // Loads the REAL inline <script> from index.html into a vm context with a
 // minimal fake DOM, then drives the actual game functions (tryMerge, tryMove,
 // resolveDrop, saleValue, sellSelected, loadLocal, pointer handlers).
-// Also loads the v3 script (git HEAD) to reproduce the reported gaps on the
-// OLD code and prove the NEW code fixes them.
+// Also loads the v3 script (pinned to v3 commit c6ec8d1) to reproduce the
+// reported gaps on the OLD code and prove the NEW code fixes them.
 // Run: node harness/v4-logic-tests.mjs   (exit 1 on any failure)
 
 import fs from "node:fs";
@@ -14,7 +14,8 @@ import { execSync } from "node:child_process";
 const ROOT = new URL("..", import.meta.url).pathname;
 const html = fs.readFileSync(ROOT + "index.html", "utf8");
 const scriptSrc = html.match(/<script>\n([\s\S]*)\n<\/script>/)[1];
-const v3Html = execSync("git -C " + ROOT + " show HEAD:index.html", { encoding: "utf8" });
+const V3_COMMIT = "c6ec8d1"; // v3: drag-and-drop merging; before v4 free arrangement & clerk copy cleanup
+const v3Html = execSync(`git -C ${ROOT} show ${V3_COMMIT}:index.html`, { encoding: "utf8" });
 const v3Src = v3Html.match(/<script>\n([\s\S]*)\n<\/script>/)[1];
 
 /* ---------- minimal fake DOM ---------- */
@@ -169,8 +170,13 @@ const V4_HOOK = `{
   getSelected: () => selected, setSelected: (v) => { selected = v; },
   freshState, tryMerge, canMerge, resolveDrop, saleValue, clerkMult,
   sellSelected, sellTierOnes, loadLocal, saveLocal, refresh, loop,
-  offlineRatePerSec, HELPERS, SELL, LINES,
+  offlineRatePerSec, goldenChance, HELPERS, SELL, LINES,
   tryMove: (typeof tryMove !== "undefined" ? tryMove : undefined),
+  isRushActive: (typeof isRushActive !== "undefined" ? isRushActive : undefined),
+  tickRush: (typeof tickRush !== "undefined" ? tickRush : undefined),
+  renderRush: (typeof renderRush !== "undefined" ? renderRush : undefined),
+  fmtClock: (typeof fmtClock !== "undefined" ? fmtClock : undefined),
+  getRushState: () => ({ left: rushLeft, next: rushNext }),
 }`;
 const V3_HOOK = `{
   getS: () => S, setS: (v) => { S = v; },
@@ -211,7 +217,7 @@ function eq(a, b, msg) { if (a !== b) throw new Error(`${msg || "expected"} ${JS
 function ok(v, msg) { if (!v) throw new Error(msg || "expected truthy"); }
 
 /* ================= v3 OLD-CODE REPRO ================= */
-console.log("OLD CODE (v3, git HEAD) — reproducing the reported gaps:");
+console.log(`OLD CODE (v3, ${V3_COMMIT}) — reproducing the reported gaps:`);
 {
   const { T } = makeCtx(v3Src, V3_HOOK);
   test("v3 has no free arrangement: drag onto an empty cell leaves the tile put", () => {
@@ -516,6 +522,164 @@ test("old save without flags/ads/daily fields loads with defaults", () => {
   eq(S.flags.rateAsked, false, "flags defaulted");
   eq(S.daily.streak, 0, "daily defaulted");
   eq(S.ads.stock, 0, "ads defaulted");
+});
+
+/* ================= COLLECTOR RUSH ================= */
+console.log("COLLECTOR RUSH (session-only timed event):");
+test("Rush scheduling: first at 3 min (180s), 60s duration, then every 15 min (900s)", () => {
+  const { T } = makeCtx(scriptSrc, V4_HOOK);
+  ok(T.loop.toString().includes("tickRush"), "game loop drives tickRush");
+  eq(T.isRushActive(), false, "inactive on load");
+  eq(T.getRushState().next, 180, "first Rush scheduled for 3 min (180s)");
+  T.tickRush(179);
+  eq(T.isRushActive(), false, "still inactive at 179s");
+  eq(T.getRushState().next, 1, "1s remaining before first Rush");
+  T.tickRush(1); // t = 180s (3:00)
+  eq(T.isRushActive(), true, "first Rush starts at 180s");
+  eq(T.getRushState().left, 60, "Rush lasts 60s");
+  T.tickRush(59); // t = 239s
+  eq(T.isRushActive(), true, "still active at 59s elapsed");
+  eq(T.getRushState().left, 1, "1s remaining in Rush");
+  T.tickRush(1); // t = 240s (4:00)
+  eq(T.isRushActive(), false, "first Rush ends after 60s");
+  eq(T.getRushState().next, 840, "next Rush in 14 min (15 min start-to-start)");
+  T.tickRush(839); // t = 1079s
+  eq(T.isRushActive(), false, "still inactive 1s before second Rush");
+  T.tickRush(1); // t = 1080s (18:00 = 3m + 15m)
+  eq(T.isRushActive(), true, "second Rush starts 15 min after first");
+  eq(T.getRushState().left, 60, "second Rush also lasts 60s");
+  T.tickRush(900); // t = 1980s (33:00 = 18m + 15m)
+  eq(T.isRushActive(), true, "third Rush starts 15 min after second");
+  eq(T.getRushState().left, 60, "third Rush lasts 60s");
+});
+test("Rush banner, countdown (mm:ss), Next Rush hint, and board golden glow", () => {
+  const { T, byId, wrap } = makeCtx(scriptSrc, V4_HOOK);
+  T.refresh(true);
+  eq(byId.rushBanner.classList.contains("hidden"), true, "banner hidden initially");
+  eq(byId.rushHint.classList.contains("hidden"), false, "Next Rush hint visible initially");
+  eq(byId.rushHint.textContent, "Next Rush in 03:00", "initial hint shows 03:00");
+  eq(wrap.classList.contains("rush-active"), false, "no board glow initially");
+
+  T.tickRush(65); // 115s left -> 01:55
+  eq(byId.rushHint.textContent, "Next Rush in 01:55", "hint counts down in mm:ss");
+  eq(byId.rushBanner.classList.contains("hidden"), true, "banner still hidden before Rush");
+
+  T.tickRush(115); // Rush starts!
+  eq(byId.rushBanner.classList.contains("hidden"), false, "banner visible when Rush starts");
+  ok(byId.rushBanner.innerHTML.includes("Collector Rush!"), "banner reads 'Collector Rush!'");
+  ok(byId.rushBanner.innerHTML.includes("01:00"), "banner countdown starts at 01:00");
+  eq(byId.rushHint.classList.contains("hidden"), true, "Next Rush hint hidden during Rush");
+  eq(wrap.classList.contains("rush-active"), true, "board gets golden glow class during Rush");
+
+  T.tickRush(15); // 45s left
+  ok(byId.rushBanner.innerHTML.includes("00:45"), "banner countdown updates to 00:45");
+  T.tickRush(44.2); // 0.8s left -> ceil to 00:01
+  eq(T.isRushActive(), true, "still active with 0.8s left");
+  ok(byId.rushBanner.innerHTML.includes("00:01"), "banner countdown shows 00:01");
+
+  T.tickRush(0.8); // Rush ends
+  eq(byId.rushBanner.classList.contains("hidden"), true, "banner hides when Rush ends");
+  eq(byId.rushHint.classList.contains("hidden"), false, "Next Rush hint reappears after Rush");
+  eq(byId.rushHint.textContent, "Next Rush in 14:00", "hint shows 14:00 until next Rush");
+  eq(wrap.classList.contains("rush-active"), false, "board glow removed when Rush ends");
+});
+test("Rush golden chance: 2% outside Rush, 10% during Rush (and merges obey it)", () => {
+  const { T, ctx } = makeCtx(scriptSrc, V4_HOOK);
+  setBoard(T, {
+    0: { line: "clock", tier: 1, golden: false }, 1: { line: "clock", tier: 1, golden: false },
+    2: { line: "porc", tier: 1, golden: false }, 3: { line: "porc", tier: 1, golden: false },
+    4: { line: "book", tier: 1, golden: false }, 5: { line: "book", tier: 1, golden: false },
+  });
+  eq(T.goldenChance(), 0.02, "base golden chance is 2% outside Rush");
+  // Roll 0.05 (between 2% and 10%): non-golden outside Rush, golden during Rush.
+  vm.runInContext("Math.random = () => 0.05;", ctx);
+  T.tryMerge(0, 1);
+  eq(T.getS().board[1].golden, false, "roll 0.05 is NOT golden outside Rush (2%)");
+
+  T.tickRush(180); // Rush active
+  eq(T.goldenChance(), 0.10, "base golden chance jumps to 10% during Rush");
+  T.tryMerge(2, 3);
+  eq(T.getS().board[3].golden, true, "roll 0.05 IS golden during Rush (10%)");
+
+  vm.runInContext("Math.random = () => 0.15;", ctx);
+  T.tryMerge(4, 5);
+  eq(T.getS().board[5].golden, false, "roll 0.15 is NOT golden during Rush (10%)");
+
+  // Lucky Charm stacks on top of Rush base chance.
+  const S = T.getS();
+  S.helpers.charm = 2; T.setS(S);
+  ok(Math.abs(T.goldenChance() - 0.12) < 1e-9, "Lucky Charm Lv2 + Rush = 12%");
+
+  T.tickRush(60); // Rush ends
+  ok(Math.abs(T.goldenChance() - 0.04) < 1e-9, "reverts to 2% + 2% charm = 4% after Rush");
+  S.helpers.charm = 0; T.setS(S);
+  eq(T.goldenChance(), 0.02, "reverts to 2% base after Rush");
+});
+test("Rush +25% sale bonus stacks additively with Clerk haggling bonus", () => {
+  const { T, byId } = makeCtx(scriptSrc, V4_HOOK);
+  const S = setBoard(T, {
+    0: { line: "clock", tier: 5, golden: false },
+    1: { line: "clock", tier: 1, golden: false },
+    2: { line: "porc", tier: 1, golden: false },
+  });
+  S.coins = 0; T.setS(S);
+
+  // Outside Rush: tier-5 base 80 -> Lv0 80, Lv1 88, Lv2 100, Lv3 120.
+  for (const [lv, want] of [[0, 80], [1, 88], [2, 100], [3, 120]]) {
+    S.helpers.clerk = lv; T.setS(S);
+    eq(T.saleValue({ line: "clock", tier: 5, golden: false }), want, `outside Rush Clerk Lv${lv}`);
+  }
+
+  T.tickRush(180); // Rush starts (+25% additive)
+  // During Rush: Lv0 +25% = 100, Lv1 +35% = 108, Lv2 +50% = 120, Lv3 +75% = 140.
+  for (const [lv, want] of [[0, 100], [1, 108], [2, 120], [3, 140]]) {
+    S.helpers.clerk = lv; T.setS(S);
+    eq(T.saleValue({ line: "clock", tier: 5, golden: false }), want, `during Rush Clerk Lv${lv} (additive)`);
+  }
+  S.helpers.clerk = 2; T.setS(S);
+  eq(T.saleValue({ line: "clock", tier: 2, golden: false }), 9, "tier-2 base 6 x 1.50 (Lv2 +25% + Rush +25%) = 9");
+  eq(T.saleValue({ line: "clock", tier: 2, golden: true }), 45, "golden tier-2 base 30 x 1.50 = 45");
+
+  // Selection bar reflects Rush bonus and sellSelected pockets it.
+  T.setSelected(0);
+  T.refresh(true);
+  ok(byId.selBar.innerHTML.includes("Rush +25%"), "selection bar shows Rush +25%");
+  T.sellSelected();
+  eq(T.getS().coins, 120, "sellSelected pockets Clerk Lv2 (+25%) + Rush (+25%) = 120");
+
+  // sellTierOnes also pockets Clerk + Rush bonus (2 x round(2 x 1.5) = 6).
+  T.sellTierOnes();
+  eq(T.getS().coins, 126, "sellTierOnes pockets +6 (2 x 3 coins)");
+
+  // After Rush ends, sale value drops back to Clerk-only.
+  T.tickRush(60);
+  eq(T.saleValue({ line: "clock", tier: 5, golden: false }), 100, "reverts to Clerk Lv2 (100) after Rush");
+});
+test("Rush timing is session-only (not persisted in save, resets on reload)", () => {
+  const c1 = makeCtx(scriptSrc, V4_HOOK);
+  c1.T.tickRush(180);
+  eq(c1.T.isRushActive(), true, "Rush active in session 1");
+  c1.T.saveLocal();
+  const raw = c1.localStorageStub.getItem("merge-attic-save-v1");
+  ok(raw, "save written");
+  const saved = JSON.parse(raw);
+  eq("rushLeft" in saved, false, "rushLeft not persisted");
+  eq("rushNext" in saved, false, "rushNext not persisted");
+  eq("rush" in saved, false, "rush not persisted");
+
+  // Simulate page reload in a fresh context with the same saved data.
+  const c2 = makeCtx(scriptSrc, V4_HOOK);
+  c2.localStorageStub.setItem("merge-attic-save-v1", raw);
+  eq(c2.T.loadLocal(), true, "reloaded save succeeds");
+  eq(c2.T.isRushActive(), false, "Rush resets to inactive on reload");
+  eq(c2.T.getRushState().next, 180, "first Rush timer resets to 3 min on reload");
+});
+test("help modal explains Collector Rush (trigger, duration, effects)", () => {
+  ok(scriptSrc.includes("Collector Rush"), "help modal names Collector Rush");
+  ok(scriptSrc.includes("3 minutes") && scriptSrc.includes("15 minutes") && scriptSrc.includes("60 seconds"),
+    "help text covers trigger and duration");
+  ok(scriptSrc.includes("10%") && scriptSrc.includes("+25%"),
+    "help text covers golden chance and sale bonus");
 });
 
 /* ---------- summary ---------- */

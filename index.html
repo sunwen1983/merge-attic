@@ -115,7 +115,27 @@
   .panel h2 svg{ width:20px; height:20px; color:var(--brass); flex:0 0 20px; }
   .panel h2 .count{ margin-left:auto; font-size:12px; color:var(--ink-soft); font-family:"Nunito",sans-serif; font-weight:800; }
 
-  /* ---------- hint + goals bar ---------- */
+  /* ---------- hint + goals bar + Collector Rush ---------- */
+  .rush-banner{
+    display:flex; align-items:center; gap:9px; margin-bottom:10px;
+    background:linear-gradient(90deg,#ffd86b,#f6c453 50%,#e8a91c);
+    border:2px solid #9e6b14; border-radius:12px; padding:9px 13px;
+    color:#4a2c08; font-weight:800; font-size:14px;
+    box-shadow:0 0 0 2px rgba(255,233,168,.6), 0 4px 16px rgba(232,169,28,.45);
+  }
+  .rush-banner svg{ width:21px; height:21px; flex:0 0 21px; color:#7a4d09; }
+  .rush-banner .rinfo{ display:flex; flex-direction:column; min-width:0; line-height:1.2; }
+  .rush-banner .rtitle{ font-family:"Playfair Display", Georgia, serif; font-size:16px; white-space:nowrap; }
+  .rush-banner .rsub{ font-size:11.5px; font-weight:800; opacity:.85; }
+  .rush-banner .rtime{
+    margin-left:auto; font-variant-numeric:tabular-nums;
+    background:rgba(74,44,8,.16); border:1px solid rgba(74,44,8,.25);
+    border-radius:99px; padding:2px 9px; font-size:13.5px; white-space:nowrap;
+  }
+  .rush-hint{
+    margin-top:8px; font-size:11.5px; font-weight:700; color:var(--ink-soft);
+    text-align:right; font-variant-numeric:tabular-nums; opacity:.88;
+  }
   .hintbar{
     display:flex; align-items:center; gap:9px;
     background:linear-gradient(90deg,#fff3d0,#ffe9ae);
@@ -209,6 +229,16 @@
   }
   .board-wrap.shake{ animation:shake .35s ease; }
   @keyframes shake{ 0%,100%{ transform:translateX(0); } 25%{ transform:translateX(-4px); } 50%{ transform:translateX(4px); } 75%{ transform:translateX(-2px); } }
+  .board-wrap.rush-active{
+    border-color:var(--gold);
+    outline-color:rgba(246,196,83,.85);
+    box-shadow:0 0 0 3px rgba(232,169,28,.55), 0 0 28px rgba(232,169,28,.45), inset 0 0 22px rgba(246,196,83,.28);
+    animation:rushglow 2s ease-in-out infinite;
+  }
+  @keyframes rushglow{
+    0%,100%{ box-shadow:0 0 0 3px rgba(232,169,28,.5), 0 0 24px rgba(232,169,28,.38), inset 0 0 18px rgba(246,196,83,.22); }
+    50%{ box-shadow:0 0 0 4px rgba(246,196,83,.85), 0 0 34px rgba(232,169,28,.65), inset 0 0 28px rgba(246,196,83,.38); }
+  }
   /* daily bonus glow */
   .daily-glow{ animation:dailyglow 1.4s ease-in-out infinite; }
   @keyframes dailyglow{
@@ -389,6 +419,7 @@
 <div class="wrap">
   <div class="layout">
     <div>
+      <div class="rush-banner hidden" id="rushBanner" role="status" aria-live="polite"></div>
       <div class="hintbar" id="hintBar"></div>
       <div class="goalbar" id="goalBar"></div>
 
@@ -402,6 +433,7 @@
           <button class="btn blue" id="dailyBtn" title="Come back every day for a growing bonus"></button>
           <button class="btn ghost" id="adStockBtn" title="Watch a short ad to stock 3 free items"></button>
         </div>
+        <div class="rush-hint" id="rushHint"></div>
       </div>
     </div>
 
@@ -452,6 +484,11 @@ const SELL = [0, 2, 6, 15, 35, 80, 180];      // sell value by tier (1..6)
 const GOLDEN_CHANCE = 0.02;                    // base golden chance per merge
 const GOLDEN_MULT = 5;
 const OFFLINE_RATE = 0.5, OFFLINE_CAP_H = 8;
+const RUSH_FIRST = 180;                        // first Collector Rush: 3 min after load
+const RUSH_INTERVAL = 900;                     // subsequent Rushes: every 15 min of play
+const RUSH_DURATION = 60;                      // 60s active window
+const RUSH_GOLDEN_CHANCE = 0.10;               // 10% base golden chance during Rush
+const RUSH_SALE_BONUS = 0.25;                  // +25% on all player sales during Rush
 
 /* ---------- item lines: 3 lines x 6 tiers ---------- */
 const LINES = [
@@ -466,9 +503,12 @@ const lineOf = (id) => LINES.find((l) => l.id === id);
 const tierName = (line, tier) => lineOf(line).tiers[tier - 1];
 const sellValue = (it) => SELL[it.tier] * (it.golden ? GOLDEN_MULT : 1);
 function clerkMult() { return S.helpers.clerk > 0 ? HELPERS.clerk.mult[S.helpers.clerk - 1] : 1; }
-/* What the player actually pockets for a sale: base value + the clerk's
-   haggling bonus. The clerk only ever ADDS value — she never removes items. */
-function saleValue(it) { return Math.round(sellValue(it) * clerkMult()); }
+function isRushActive() { return rushLeft > 0; }
+/* What the player actually pockets for a sale: base value x (clerk haggling
+   + Collector Rush +25% when active, stacked additively). The clerk only
+   ever ADDS value — she never removes items. */
+function saleMult() { return clerkMult() + (isRushActive() ? RUSH_SALE_BONUS : 0); }
+function saleValue(it) { return Math.round(sellValue(it) * saleMult()); }
 
 /* ---------- story: one line of lore per golden treasure ---------- */
 const LORE = {
@@ -600,6 +640,9 @@ let S = freshState();
 let selected = -1;               // selected board cell index, -1 = none
 let sellMode = false;
 let combo = 0, lastMergeAt = 0;  // merge combo: rapid merges in a row (runtime only, not saved)
+let rushLeft = 0;                // Collector Rush seconds remaining (runtime only, not saved)
+let rushNext = RUSH_FIRST;       // seconds until next Collector Rush (runtime only, not saved)
+let lastRushSec = -1, lastRushOn = null;
 
 function saveLocal() {
   S.lastSeen = Date.now();
@@ -956,7 +999,7 @@ const GOALS = [
   { id: "coins1000", text: "Reach 1,000 coins", bonus: 150 },
   { id: "line", text: "Complete a golden line", bonus: 200 },
 ];
-function goldenChance() { return GOLDEN_CHANCE + S.helpers.charm * 0.01; }
+function goldenChance() { return (isRushActive() ? RUSH_GOLDEN_CHANCE : GOLDEN_CHANCE) + S.helpers.charm * 0.01; }
 function boardCount() { return S.board.filter(Boolean).length; }
 function emptyCells() { const out = []; S.board.forEach((it, i) => { if (!it) out.push(i); }); return out; }
 function gain(n) { S.coins += n; S.stats.earned += n; checkGoal("coins"); checkGoal("coins1000"); }
@@ -1303,10 +1346,11 @@ function renderSelBar() {
   const it = S.board[selected];
   const line = lineOf(it.line);
   const bonusPct = S.helpers.clerk > 0 ? Math.round((clerkMult() - 1) * 100) : 0;
+  const rushPct = isRushActive() ? Math.round(RUSH_SALE_BONUS * 100) : 0;
   bar.innerHTML = `
     <div class="thumb" style="background:${line.bg}">${itemSVG(it.line, it.tier)}</div>
     <div class="sinfo"><b>${it.golden ? "Golden " : ""}${tierName(it.line, it.tier)}</b>
-    <span>${line.name} · Tier ${it.tier} of 6 · Sells for ${fmt(saleValue(it))} coins${bonusPct ? ` · Clerk +${bonusPct}%` : ""}${it.golden ? " · 5x golden!" : ""}</span></div>
+    <span>${line.name} · Tier ${it.tier} of 6 · Sells for ${fmt(saleValue(it))} coins${bonusPct ? ` · Clerk +${bonusPct}%` : ""}${rushPct ? ` · Rush +${rushPct}%` : ""}${it.golden ? " · 5x golden!" : ""}</span></div>
     <button class="btn green small" id="sellBtn">${ICONS.tag()} Sell ${fmt(saleValue(it))}</button>`;
   $("sellBtn").addEventListener("click", (e) => { e.stopPropagation(); sellSelected(); });
 }
@@ -1443,9 +1487,69 @@ function renderRummage() {
     ad.disabled = cd > 0 || emptyCells().length === 0;
   }
 }
+function fmtClock(sec) {
+  const s = Math.max(0, Math.ceil(sec));
+  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+function renderRush() {
+  const active = isRushActive();
+  const sec = Math.max(0, Math.ceil(active ? rushLeft : rushNext));
+  const banner = $("rushBanner");
+  const hint = $("rushHint");
+  const wrap = document.querySelector(".board-wrap");
+  if (banner) {
+    banner.classList.toggle("hidden", !active);
+    if (active) {
+      banner.innerHTML = `${ICONS.sparkle()}<div class="rinfo"><span class="rtitle">Collector Rush!</span><span class="rsub">10% golden · +25% sales</span></div><span class="rtime">${fmtClock(sec)}</span>`;
+    }
+  }
+  if (hint) {
+    hint.classList.toggle("hidden", active);
+    if (!active) hint.textContent = `Next Rush in ${fmtClock(sec)}`;
+  }
+  if (wrap) wrap.classList.toggle("rush-active", active);
+  lastRushSec = sec;
+  lastRushOn = active;
+}
+function startRush() {
+  rushLeft = RUSH_DURATION;
+  rushNext = RUSH_INTERVAL;
+  SoundFX.jingle();
+  toast("Collector Rush! 10% golden chance & +25% on sales for 60s");
+  renderRush();
+  renderSelBar();
+}
+function endRush() {
+  rushLeft = 0;
+  toast("Collector Rush ended");
+  renderRush();
+  renderSelBar();
+}
+function tickRush(dt) {
+  if (dt <= 0) return;
+  let rem = dt;
+  while (rem > 1e-9) {
+    if (rushLeft > 0) {
+      const step = Math.min(rem, rushLeft);
+      rushLeft = Math.max(0, rushLeft - step);
+      rushNext = Math.max(0, rushNext - step);
+      rem -= step;
+      if (rushLeft <= 1e-9) endRush();
+    } else {
+      if (rushNext <= 1e-9) { startRush(); continue; }
+      const step = Math.min(rem, rushNext);
+      rushNext = Math.max(0, rushNext - step);
+      rem -= step;
+      if (rushNext <= 1e-9) startRush();
+    }
+  }
+  const active = isRushActive();
+  const sec = Math.max(0, Math.ceil(active ? rushLeft : rushNext));
+  if (active !== lastRushOn || sec !== lastRushSec) renderRush();
+}
 function refresh(light) {
   renderCoins(); renderBoard(); renderSelBar(); renderOrders(); renderHelpers();
-  renderColl(); renderStats(); renderHint(); renderGoals(); renderRummage(); renderStory(); renderDaily();
+  renderColl(); renderStats(); renderHint(); renderGoals(); renderRummage(); renderStory(); renderDaily(); renderRush();
   if (!light) saveLocal();
 }
 
@@ -1642,6 +1746,7 @@ function showHelp() {
       <div>${ICONS.sparkle()}<span><b>Tap two matching items — or drag one onto the other</b> to merge them into a higher tier. Drag a tile onto an empty spot to move it anywhere. Higher tiers sell for much more.</span></div>
       <div>${ICONS.order()}<span><b>Fill customer orders</b> for bonus coins — tap a green READY order to deliver.</span></div>
       <div>${ICONS.clerk()}<span><b>Hire helpers</b> — the Clerk makes every sale worth more, the Stock Boy restocks, and the Lucky Charm raises your golden odds. They keep working while you are away.</span></div>
+      <div>${ICONS.clock()}<span><b>Collector Rush</b> — arrives 3 minutes after you open the shop, then every 15 minutes for 60 seconds: golden odds jump to 10% and every sale earns +25% (stacking with the Clerk).</span></div>
     </div>
     <div class="mrow"><button class="btn brass" id="helpOk">Start merging!</button></div>`);
   $("helpOk").addEventListener("click", closeModal);
@@ -1711,6 +1816,7 @@ function loop(ts) {
   const dt = Math.min(0.1, (ts - lastTs) / 1000);
   lastTs = ts;
   drawMotes(dt);
+  tickRush(dt);
   // Helper timers (progress bars + firing). The clerk has no timer: her
   // haggling bonus applies the moment YOU sell something (see saleValue).
   if (S.helpers.stock > 0) {
