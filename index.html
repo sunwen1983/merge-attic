@@ -380,8 +380,12 @@
     animation:modalin .25s ease;
   }
   @keyframes modalin{ from{ transform:scale(.92) translateY(8px); opacity:0; } to{ transform:none; opacity:1; } }
-  .modal .bigicon{ width:74px; height:74px; margin:0 auto 10px; border-radius:50%; background:linear-gradient(180deg,#fff3cf,#ffe29a); border:2px solid var(--gold); display:flex; align-items:center; justify-content:center; }
+  .modal .bigicon{ width:74px; height:74px; margin:0 auto 10px; border-radius:50%; background:linear-gradient(180deg,#fff3cf,#ffe29a); border:2px solid var(--gold); display:flex; align-items:center; justify-content:center; color:var(--brass); }
   .modal .bigicon svg{ width:46px; height:46px; }
+  .modal.celeb-grand{ background:linear-gradient(180deg, #fffdf4, #fce9b5); border-color:var(--gold); box-shadow:0 14px 44px rgba(0,0,0,.55), 0 0 36px rgba(232,169,28,.55); }
+  .modal.celeb-grand .bigicon{ width:84px; height:84px; box-shadow:0 0 22px rgba(232,169,28,.65); }
+  .modal .celeb-bonus{ display:inline-flex; align-items:center; gap:6px; margin:0 auto 14px; padding:6px 14px; border-radius:99px; background:#f7e7c3; border:1.5px solid var(--gold); font-size:15px; font-weight:800; color:#8a6d1a; }
+  .modal .celeb-bonus svg{ width:18px; height:18px; }
   .modal h2{ font-size:21px; margin-bottom:6px; color:var(--wood-dark); }
   .modal p{ font-size:14.5px; font-weight:600; color:var(--ink-soft); line-height:1.45; margin-bottom:14px; }
   .modal p b{ color:var(--ink); }
@@ -489,6 +493,8 @@ const RUSH_INTERVAL = 900;                     // subsequent Rushes: every 15 mi
 const RUSH_DURATION = 60;                      // 60s active window
 const RUSH_GOLDEN_CHANCE = 0.10;               // 10% base golden chance during Rush
 const RUSH_SALE_BONUS = 0.25;                  // +25% on all player sales during Rush
+const SHARE_URL = "https://sunwen1983.itch.io/merge-attic-cozy-antique-shop";
+const SHARE_TITLE = "Merge Attic — Cozy Antique Shop";
 
 /* ---------- item lines: 3 lines x 6 tiers ---------- */
 const LINES = [
@@ -578,6 +584,8 @@ const ICONS = {
   clock: () => IC(`<circle cx="24" cy="26" r="15"/><path d="M24 18v8l6 4M20 5h8M24 5v4"/>`),
   lamp: () => IC(`<path d="M18 6h12l4 10a10 10 0 0 1-20 0l4-10z"/><path d="M22 36h4M20 42h8"/>`),
   key: () => IC(`<circle cx="15" cy="15" r="7"/><path d="M20 20l16 16M32 32l4-4M36 36l4-4"/>`),
+  trophy: () => IC(`<path d="M14 9h20v9a10 10 0 0 1-20 0V9z" fill="currentColor" stroke="none" opacity=".25"/><path d="M14 9h20v9a10 10 0 0 1-20 0V9zM14 13H8a4 4 0 0 0 4 6h2M34 13h6a4 4 0 0 1-4 6h-2M24 28v9M17 37h14"/>`),
+  share: () => IC(`<circle cx="34" cy="12" r="4.5"/><circle cx="14" cy="24" r="4.5"/><circle cx="34" cy="36" r="4.5"/><path d="M18 21.8l12-7.6M18 26.2l12 7.6"/>`),
 };
 /* Item glyphs: one per line+tier. Simple flat shapes, white on the line color. */
 function itemSVG(line, tier) {
@@ -1021,8 +1029,14 @@ function checkGoal(id) {
   S.goals[id] = true;
   const g = GOALS.find((x) => x.id === id);
   S.coins += g.bonus;
-  toast(`Goal complete: ${g.text}  (+${g.bonus} coins)`);
   SoundFX.jingle();
+  showCelebrationModal({
+    grand: false,
+    heading: "Goal Complete!",
+    body: `<b>${g.text}</b>`,
+    bonus: g.bonus,
+    shareGoalText: g.text,
+  });
   refresh(true);
 }
 function offlineRatePerSec() {
@@ -1409,8 +1423,14 @@ function renderColl() {
   $("collBar").querySelector("i").style.width = `${(got / 18) * 100}%`;
   if (got === 18 && !S.flags.collDone) {
     S.flags.collDone = true;
-    toast("Golden Collection complete — all 18 treasures!");
     SoundFX.jingle();
+    showCelebrationModal({
+      grand: true,
+      heading: "Golden Collection Complete!",
+      body: "All 18 treasures found — the attic holds no more secrets.",
+      bonus: 0,
+      shareGoalText: null,
+    });
   }
   wrap.innerHTML = "";
   for (const line of LINES) {
@@ -1685,10 +1705,56 @@ function onDragCancel() {
 }
 
 /* ---------- modals ---------- */
-function showModal(html) {
-  $("modalRoot").innerHTML = `<div class="overlay"><div class="modal">${html}</div></div>`;
+function showModal(html, modalCls) {
+  $("modalRoot").innerHTML = `<div class="overlay"><div class="modal${modalCls ? " " + modalCls : ""}">${html}</div></div>`;
 }
 function closeModal() { $("modalRoot").innerHTML = ""; }
+function buildShareText(goalText) {
+  const lead = goalText
+    ? `I just completed '${goalText}' in Merge Attic — Cozy Antique Shop!`
+    : "I found all 18 golden treasures in Merge Attic — Cozy Antique Shop!";
+  return `${lead} ${fmt(S.coins)} coins, ${Object.keys(S.goldens).length} golden treasures found. Play free: ${SHARE_URL}`;
+}
+function copyShareText(text) {
+  if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      const p = navigator.clipboard.writeText(text);
+      toast("Copied to clipboard — share your attic!");
+      if (p && typeof p.catch === "function") p.catch(() => toast("Could not copy to clipboard"));
+      return;
+    } catch (e) { /* fall through */ }
+  }
+  toast("Could not copy to clipboard");
+}
+function shareProgress(text) {
+  if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+    try {
+      const p = navigator.share({ title: SHARE_TITLE, text, url: SHARE_URL });
+      if (p && typeof p.catch === "function") {
+        p.catch((e) => { if (e && e.name === "AbortError") return; copyShareText(text); });
+      }
+      return;
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
+    }
+  }
+  copyShareText(text);
+}
+function showCelebrationModal({ grand, heading, body, bonus, shareGoalText }) {
+  showModal(`
+    <div class="bigicon">${grand ? ICONS.sparkle() : ICONS.trophy()}</div>
+    <h2>${heading}</h2>
+    <p>${body}</p>
+    ${bonus ? `<div class="celeb-bonus">${ICONS.coin()} +${bonus} coins</div>` : ""}
+    <div class="mrow">
+      <button class="btn blue" id="celebShare">${ICONS.share()} Share</button>
+      <button class="btn brass" id="celebKeep">Keep Playing</button>
+    </div>`, grand ? "celeb-grand" : "");
+  const ov = $("modalRoot").querySelector(".overlay");
+  if (ov) ov.addEventListener("click", (e) => { if (e.target === ov) closeModal(); });
+  $("celebKeep").addEventListener("click", closeModal);
+  $("celebShare").addEventListener("click", () => shareProgress(buildShareText(shareGoalText)));
+}
 function showGoldenModal(line, tier) {
   const key = `${line}-${tier}`;
   // First golden ever: the most delightful moment in the game — ask once,
@@ -1747,6 +1813,7 @@ function showHelp() {
       <div>${ICONS.order()}<span><b>Fill customer orders</b> for bonus coins — tap a green READY order to deliver.</span></div>
       <div>${ICONS.clerk()}<span><b>Hire helpers</b> — the Clerk makes every sale worth more, the Stock Boy restocks, and the Lucky Charm raises your golden odds. They keep working while you are away.</span></div>
       <div>${ICONS.clock()}<span><b>Collector Rush</b> — arrives 3 minutes after you open the shop, then every 15 minutes for 60 seconds: golden odds jump to 10% and every sale earns +25% (stacking with the Clerk).</span></div>
+      <div>${ICONS.check()}<span><b>Goals &amp; Collection</b> — completing a goal or all 18 golden treasures shows a celebration you can share.</span></div>
     </div>
     <div class="mrow"><button class="btn brass" id="helpOk">Start merging!</button></div>`);
   $("helpOk").addEventListener("click", closeModal);

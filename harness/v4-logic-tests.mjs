@@ -66,6 +66,7 @@ class El {
 }
 function matches(el, sel) {
   if (sel === "i") return el.tagName === "I";
+  if (sel.startsWith("#")) return el._id === sel.slice(1);
   const m = sel.match(/^\.([\w-]+)(?:\[data-i="(\d+)"\])?$/);
   if (m) return el._class.has(m[1]) && (m[2] === undefined || String(el.dataset.i) === m[2]);
   return false;
@@ -102,7 +103,7 @@ function fire(el, type, ev = {}) {
   }
 }
 
-function makeCtx(src, hook) {
+function makeCtx(src, hook, opts = {}) {
   const byId = {};
   const wrap = new El("div");
   wrap.className = "board-wrap panel";
@@ -114,6 +115,8 @@ function makeCtx(src, hook) {
   const collBar = new El("div");
   collBar.appendChild(new El("i"));
   byId.collBar = collBar;
+  byId.toast = new El("div");
+  byId.modalRoot = new El("div");
   const localStorageStub = {
     _m: new Map(),
     getItem(k) { return this._m.has(k) ? this._m.get(k) : null; },
@@ -129,8 +132,23 @@ function makeCtx(src, hook) {
     webkitAudioContext: undefined,
     CrazyGames: undefined,
   };
+  function findByIdInTrees(id) {
+    const walk = (el) => {
+      for (const ch of el.children) {
+        if (ch._id === id) return ch;
+        const hit = walk(ch);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    for (const root of Object.values(byId)) {
+      const hit = walk(root);
+      if (hit) return hit;
+    }
+    return null;
+  }
   const documentStub = {
-    getElementById: (id) => (byId[id] ||= new El("div")),
+    getElementById: (id) => findByIdInTrees(id) || (byId[id] ||= new El("div")),
     querySelector: (sel) => {
       if (sel === ".board-wrap") return wrap;
       if (sel.startsWith(".cell")) return board.querySelector(sel);
@@ -149,6 +167,7 @@ function makeCtx(src, hook) {
   };
   const ctx = vm.createContext({
     console, window: windowStub, document: documentStub, localStorage: localStorageStub,
+    navigator: opts.navigator || {},
     requestAnimationFrame: () => {}, performance: { now: () => Date.now() },
     setTimeout, clearTimeout, setInterval, clearInterval,
   });
@@ -170,7 +189,8 @@ const V4_HOOK = `{
   getSelected: () => selected, setSelected: (v) => { selected = v; },
   freshState, tryMerge, canMerge, resolveDrop, saleValue, clerkMult,
   sellSelected, sellTierOnes, loadLocal, saveLocal, refresh, loop,
-  offlineRatePerSec, goldenChance, HELPERS, SELL, LINES,
+  offlineRatePerSec, goldenChance, HELPERS, SELL, LINES, GOALS,
+  checkGoal, renderColl, showHelp, closeModal,
   tryMove: (typeof tryMove !== "undefined" ? tryMove : undefined),
   isRushActive: (typeof isRushActive !== "undefined" ? isRushActive : undefined),
   tickRush: (typeof tickRush !== "undefined" ? tickRush : undefined),
@@ -680,6 +700,195 @@ test("help modal explains Collector Rush (trigger, duration, effects)", () => {
     "help text covers trigger and duration");
   ok(scriptSrc.includes("10%") && scriptSrc.includes("+25%"),
     "help text covers golden chance and sale bonus");
+});
+
+/* ================= ACHIEVEMENT CELEBRATION & SHARE ================= */
+console.log("ACHIEVEMENT CELEBRATION & SHARE:");
+test("completing a goal opens a celebration modal (goal text + bonus) with no toast", () => {
+  const { T, byId } = makeCtx(scriptSrc, V4_HOOK);
+  const S = T.freshState();
+  S.board = new Array(20).fill(null);
+  S.board[0] = { line: "clock", tier: 1, golden: false };
+  S.board[1] = { line: "clock", tier: 1, golden: false };
+  S.coins = 25;
+  T.setS(S);
+  T.refresh(true);
+  byId.toast.textContent = "";
+  byId.toast.classList.remove("show");
+  byId.modalRoot.innerHTML = "";
+
+  T.tryMerge(0, 1); // completes "merge" goal (+10 coins)
+  eq(T.getS().goals.merge, true, "merge goal marked complete");
+  eq(T.getS().coins, 35, "bonus +10 coins awarded");
+  ok(byId.modalRoot.querySelector(".overlay"), "celebration overlay rendered");
+  ok(byId.modalRoot.querySelector(".modal"), "celebration modal rendered");
+  ok(byId.modalRoot.innerHTML.includes("Goal Complete!"), "modal heading is 'Goal Complete!'");
+  ok(byId.modalRoot.innerHTML.includes("Merge your first pair"), "modal includes goal text");
+  ok(byId.modalRoot.innerHTML.includes("+10 coins"), "modal includes coin bonus");
+  ok(byId.modalRoot.innerHTML.includes("Keep Playing"), "modal includes Keep Playing button");
+  ok(byId.modalRoot.innerHTML.includes("Share"), "modal includes Share button");
+  eq(byId.toast.textContent, "", "no toast message shown for goal completion");
+  eq(byId.toast.classList.contains("show"), false, "toast does not show for goal completion");
+
+  // Re-checking the same goal is a no-op (no duplicate modal or coins).
+  T.closeModal();
+  T.checkGoal("merge");
+  eq(byId.modalRoot.innerHTML, "", "completed goal does not reopen modal");
+  eq(T.getS().coins, 35, "completed goal does not re-award coins");
+
+  // Works for other goals too (e.g. coins -> 300 coins, +50 bonus).
+  T.getS().coins = 300;
+  T.checkGoal("coins");
+  eq(T.getS().goals.coins, true, "coins goal marked complete");
+  eq(T.getS().coins, 350, "coins goal awards +50 bonus");
+  ok(byId.modalRoot.innerHTML.includes("Reach 300 coins"), "modal shows coins goal text");
+  ok(byId.modalRoot.innerHTML.includes("+50 coins"), "modal shows coins goal bonus");
+  eq(byId.toast.textContent, "", "still no toast for coins goal");
+});
+test("celebration modal dismisses via Keep Playing button and overlay background tap", () => {
+  const { T, byId } = makeCtx(scriptSrc, V4_HOOK);
+  T.checkGoal("sell");
+  const overlay = byId.modalRoot.querySelector(".overlay");
+  const modal = byId.modalRoot.querySelector(".modal");
+  const keepBtn = byId.modalRoot.querySelector("#celebKeep");
+  ok(overlay && modal && keepBtn, "overlay, modal, and #celebKeep exist");
+
+  // Tapping inside the modal card does not dismiss it.
+  fire(overlay, "click", { target: modal, currentTarget: overlay });
+  ok(byId.modalRoot.innerHTML.length > 0, "clicking modal content keeps it open");
+
+  // Clicking Keep Playing closes the modal.
+  fire(keepBtn, "click", {});
+  eq(byId.modalRoot.innerHTML, "", "Keep Playing closes the modal");
+
+  // Reopen with another goal and tap the overlay background to dismiss.
+  T.checkGoal("order");
+  const overlay2 = byId.modalRoot.querySelector(".overlay");
+  ok(overlay2, "second celebration modal opened");
+  fire(overlay2, "click", { target: overlay2, currentTarget: overlay2 });
+  eq(byId.modalRoot.innerHTML, "", "tapping overlay background closes the modal");
+});
+test("Share button uses navigator.share when available with formatted text and itch URL", () => {
+  const shareCalls = [];
+  const { T, byId } = makeCtx(scriptSrc, V4_HOOK, {
+    navigator: {
+      share(payload) {
+        shareCalls.push(payload);
+        return Promise.resolve();
+      },
+    },
+  });
+  const S = T.freshState();
+  S.coins = 25;
+  S.goldens = { "clock-1": true };
+  T.setS(S);
+  T.checkGoal("merge"); // +10 -> 35 coins
+
+  const shareBtn = byId.modalRoot.querySelector("#celebShare");
+  ok(shareBtn, "#celebShare button exists");
+  fire(shareBtn, "click", {});
+
+  eq(shareCalls.length, 1, "navigator.share called once");
+  eq(shareCalls[0].title, "Merge Attic — Cozy Antique Shop", "share title");
+  eq(shareCalls[0].url, "https://sunwen1983.itch.io/merge-attic-cozy-antique-shop", "share url");
+  eq(
+    shareCalls[0].text,
+    "I just completed 'Merge your first pair' in Merge Attic — Cozy Antique Shop! 35 coins, 1 golden treasures found. Play free: https://sunwen1983.itch.io/merge-attic-cozy-antique-shop",
+    "goal share text matches spec"
+  );
+  eq(/[\p{Extended_Pictographic}]/u.test(shareCalls[0].text), false, "no emoji in share text");
+  eq(byId.toast.textContent, "", "no clipboard fallback toast when navigator.share succeeds");
+});
+test("Share button falls back to clipboard copy + toast when navigator.share is unavailable", () => {
+  const copied = [];
+  const { T, byId } = makeCtx(scriptSrc, V4_HOOK, {
+    navigator: {
+      clipboard: {
+        writeText(text) {
+          copied.push(text);
+          return Promise.resolve();
+        },
+      },
+    },
+  });
+  const S = T.freshState();
+  S.coins = 120;
+  S.goldens = { "clock-1": true, "porc-2": true };
+  T.setS(S);
+  T.checkGoal("merge"); // +10 -> 130 coins
+
+  const shareBtn = byId.modalRoot.querySelector("#celebShare");
+  ok(shareBtn, "#celebShare button exists");
+  fire(shareBtn, "click", {});
+
+  eq(copied.length, 1, "clipboard.writeText called once");
+  eq(
+    copied[0],
+    "I just completed 'Merge your first pair' in Merge Attic — Cozy Antique Shop! 130 coins, 2 golden treasures found. Play free: https://sunwen1983.itch.io/merge-attic-cozy-antique-shop",
+    "clipboard text matches spec"
+  );
+  eq(byId.toast.textContent, "Copied to clipboard — share your attic!", "clipboard confirmation toast shown");
+  eq(byId.toast.classList.contains("show"), true, "toast is visible");
+});
+test("full golden collection (18/18) opens grand celebration modal once (collDone guard)", () => {
+  const copied = [];
+  const { T, byId } = makeCtx(scriptSrc, V4_HOOK, {
+    navigator: {
+      clipboard: {
+        writeText(text) {
+          copied.push(text);
+          return Promise.resolve();
+        },
+      },
+    },
+  });
+  const S = T.freshState();
+  S.coins = 500;
+  for (const line of T.LINES) {
+    for (let t = 1; t <= 6; t++) S.goldens[`${line.id}-${t}`] = true;
+  }
+  T.setS(S);
+  byId.toast.textContent = "";
+  byId.toast.classList.remove("show");
+  byId.modalRoot.innerHTML = "";
+
+  T.renderColl();
+  eq(T.getS().flags.collDone, true, "collDone flag set to true");
+  ok(byId.modalRoot.innerHTML.includes("Golden Collection Complete!"), "grand heading shown");
+  ok(
+    byId.modalRoot.innerHTML.includes("All 18 treasures found — the attic holds no more secrets."),
+    "grand description shown"
+  );
+  ok(byId.modalRoot.innerHTML.includes("Keep Playing"), "Keep Playing button present");
+  ok(byId.modalRoot.innerHTML.includes("Share"), "Share button present");
+  eq(byId.toast.textContent, "", "no toast shown for full collection");
+
+  // Share from collection modal uses the collection share text.
+  const shareBtn = byId.modalRoot.querySelector("#celebShare");
+  ok(shareBtn, "#celebShare button exists in collection modal");
+  fire(shareBtn, "click", {});
+  eq(copied.length, 1, "collection share copied to clipboard");
+  eq(
+    copied[0],
+    "I found all 18 golden treasures in Merge Attic — Cozy Antique Shop! 500 coins, 18 golden treasures found. Play free: https://sunwen1983.itch.io/merge-attic-cozy-antique-shop",
+    "collection share text matches spec"
+  );
+  eq(/[\p{Extended_Pictographic}]/u.test(copied[0]), false, "no emoji in collection share text");
+
+  // Dismiss and verify collDone prevents re-showing on subsequent renderColl calls.
+  fire(byId.modalRoot.querySelector("#celebKeep"), "click", {});
+  eq(byId.modalRoot.innerHTML, "", "collection modal dismissed");
+  T.renderColl();
+  eq(byId.modalRoot.innerHTML, "", "collDone guard prevents modal from reopening");
+});
+test("help modal mentions goal celebration + sharing and save format is unchanged", () => {
+  const { T, byId } = makeCtx(scriptSrc, V4_HOOK);
+  T.showHelp();
+  const helpHtml = byId.modalRoot.innerHTML.toLowerCase();
+  ok(helpHtml.includes("goal") && helpHtml.includes("celebration") && helpHtml.includes("share"),
+    "help modal explains that completing a goal shows a celebration you can share");
+  const S = T.freshState();
+  eq(Object.keys(S.flags).sort().join(","), "collDone,rateAsked", "no new persisted flags added");
 });
 
 /* ---------- summary ---------- */
