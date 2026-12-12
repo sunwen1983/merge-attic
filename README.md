@@ -4,8 +4,8 @@ Grandma Rose left you her dusty attic. Merge matching antiques, fill
 collectors' orders, and grow a cozy little shop.
 
 - 🎮 **Play it:** [itch.io](https://sunwen1983.itch.io/merge-attic-cozy-antique-shop) · [CrazyGames](https://developer.crazygames.com/games/292a770d-6ab6-414b-8ae2-23609860a406) (submitted Nov 30, 2026 — awaiting review)
-- 🧩 **How to play:** tap an item, tap a matching one to merge it into the next tier. 3 lines × 6 tiers (Clockwork, Porcelain, Books), 2% golden variants worth 5×, customer orders, idle helpers, offline earnings (50%, up to 8h). 12 goals + an 18-piece Golden Collection + a 6-chapter shop story.
-- 🛠️ **Tech:** one self-contained `index.html` (~79 KB), zero backend — hand-drawn SVG art, procedural WebAudio music-box melody (B♭ pentatonic, 76 BPM, 3/4) + SFX, localStorage save. Open `index.html` in any browser and play.
+- 🧩 **How to play:** tap an item, tap a matching one to merge it into the next tier (or drag). 3 lines × 6 tiers (Clockwork, Porcelain, Books), 2% golden variants worth 5×, customer orders, idle helpers, Collector Rush, offline earnings (50%, up to 8h, first double each day free), a daily bonus that scales with your shop, save-code export/import. 12 goals + an 18-piece Golden Collection + a 6-chapter shop story.
+- 🛠️ **Tech:** one self-contained `index.html` (~105 KB), zero backend — hand-drawn SVG art, procedural WebAudio music-box melody (B♭ pentatonic, 76 BPM, 3/4) + SFX, localStorage save. Open `index.html` in any browser and play.
 
 ---
 

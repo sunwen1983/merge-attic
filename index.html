@@ -197,6 +197,24 @@
   .cell.selected{ border-color:var(--gold); box-shadow:0 0 0 3px rgba(232,169,28,.45), 0 2px 8px rgba(61,43,31,.2); transform:scale(1.04); }
   .cell.match{ border-color:var(--green); box-shadow:0 0 0 3px rgba(95,143,87,.4); animation:pulse 1s infinite; }
   @keyframes pulse{ 0%,100%{ transform:scale(1); } 50%{ transform:scale(1.05); } }
+  /* First-minute guide: the first mergeable pair breathes gold until the
+     player's first merge lands. */
+  .cell.tutorial{ border-color:var(--gold); animation:tutpulse 1.1s ease-in-out infinite; }
+  @keyframes tutpulse{
+    0%,100%{ box-shadow:0 0 0 2px rgba(232,169,28,.45), 0 2px 8px rgba(61,43,31,.2); transform:scale(1); }
+    50%{ box-shadow:0 0 0 5px rgba(232,169,28,.75), 0 2px 12px rgba(61,43,31,.25); transform:scale(1.06); }
+  }
+  /* Until the first sale, the side panels wait quietly — the board is the
+     whole game for the first minute. They light up once the shop opens. */
+  body.early .panel.side{ opacity:.45; filter:saturate(.55); pointer-events:none; transition:opacity .6s ease, filter .6s ease; }
+  .panel.side{ transition:opacity .6s ease, filter .6s ease; }
+  /* save-code modal */
+  .modal textarea.savecode{
+    width:100%; min-height:74px; resize:vertical; font-family:ui-monospace, Menlo, Consolas, monospace;
+    font-size:11.5px; line-height:1.4; color:var(--ink); background:#fffdf6;
+    border:1.5px solid #d9c49a; border-radius:10px; padding:9px 10px; margin:0 0 10px;
+  }
+  .modal .save-label{ text-align:left; font-size:13px; font-weight:800; color:var(--wood-dark); margin:0 0 5px; }
   .cell .tile{ width:100%; height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1px; padding:3px; }
   .cell .tile svg{ width:62%; height:62%; }
   .cell .tname{ font-size:9.5px; font-weight:800; line-height:1.05; text-align:center; color:var(--ink-soft); }
@@ -416,6 +434,7 @@
   </div>
   <div class="spacer"></div>
   <div class="coins" id="coinPill" title="Coins"></div>
+  <button class="iconbtn" id="saveBtn" title="Save code — back up or restore your shop" aria-label="Save code"></button>
   <button class="iconbtn" id="helpBtn" title="How to play" aria-label="How to play"></button>
   <button class="iconbtn" id="soundBtn" title="Sound on/off" aria-label="Sound on/off"></button>
 </header>
@@ -442,24 +461,24 @@
     </div>
 
     <div style="display:flex; flex-direction:column; gap:14px">
-      <div class="panel">
+      <div class="panel side">
         <h2 id="ordersTitle"></h2>
         <div class="orders" id="orders"></div>
       </div>
-      <div class="panel">
+      <div class="panel side">
         <h2 id="helpersTitle"></h2>
         <div class="shop" id="helpers"></div>
       </div>
-      <div class="panel">
+      <div class="panel side">
         <h2 id="collTitle"></h2>
         <div class="collbar" id="collBar"><i></i></div>
         <div class="coll" id="coll"></div>
       </div>
-      <div class="panel">
+      <div class="panel side">
         <h2>Shop Ledger</h2>
         <div class="stats" id="stats"></div>
       </div>
-      <div class="panel">
+      <div class="panel side">
         <h2 id="storyTitle"></h2>
         <div id="storyPanel"><div class="story-ch" id="storyCh"></div><p class="story-text" id="storyText"></p></div>
       </div>
@@ -471,11 +490,13 @@
 <div id="modalRoot"></div>
 <script>
 "use strict";
-/* ================= Merge Attic — M1 =================
+/* ================= Merge Attic =================
    Merge-2 board (5x4) + idle shop tycoon. Three 6-tier antique lines,
    customer orders, helpers (clerk haggling / auto-stock), golden variants
    (2% merge chance, 5x value, 18-piece collection), offline earnings
-   at 50% for up to 8h, rewarded ads via CrazyGames SDK v3.
+   at 50% for up to 8h (first double each day is free), daily bonus that
+   scales with your shop, save-code export/import + rotating backup save,
+   rewarded ads via CrazyGames SDK v3.
    All icons are hand-drawn inline SVG. No emoji anywhere in the UI.
    Merge by tapping two matching items, or drag one onto the other.
    Drag onto an empty cell to rearrange the board.
@@ -483,6 +504,7 @@
 
 const $ = (id) => document.getElementById(id);
 const SAVE_KEY = "merge-attic-save-v1";
+const SAVE_BACKUP_KEY = "merge-attic-save-backup-v1";
 const COLS = 5, ROWS = 4, CELLS = COLS * ROWS;
 const SELL = [0, 2, 6, 15, 35, 80, 180];      // sell value by tier (1..6)
 const GOLDEN_CHANCE = 0.02;                    // base golden chance per merge
@@ -586,6 +608,8 @@ const ICONS = {
   key: () => IC(`<circle cx="15" cy="15" r="7"/><path d="M20 20l16 16M32 32l4-4M36 36l4-4"/>`),
   trophy: () => IC(`<path d="M14 9h20v9a10 10 0 0 1-20 0V9z" fill="currentColor" stroke="none" opacity=".25"/><path d="M14 9h20v9a10 10 0 0 1-20 0V9zM14 13H8a4 4 0 0 0 4 6h2M34 13h6a4 4 0 0 1-4 6h-2M24 28v9M17 37h14"/>`),
   share: () => IC(`<circle cx="34" cy="12" r="4.5"/><circle cx="14" cy="24" r="4.5"/><circle cx="34" cy="36" r="4.5"/><path d="M18 21.8l12-7.6M18 26.2l12 7.6"/>`),
+  save: () => IC(`<path d="M10 8h22l6 6v26H10V8z"/><path d="M16 8v10h16V8M16 40V28h16v12"/>`),
+  heart: () => IC(`<path d="M24 40S9 29.5 9 18.5A8 8 0 0 1 24 14a8 8 0 0 1 15 4.5C39 29.5 24 40 24 40z" fill="currentColor" stroke="none" opacity=".3"/><path d="M24 40S9 29.5 9 18.5A8 8 0 0 1 24 14a8 8 0 0 1 15 4.5C39 29.5 24 40 24 40z"/>`),
 };
 /* Item glyphs: one per line+tier. Simple flat shapes, white on the line color. */
 function itemSVG(line, tier) {
@@ -639,7 +663,10 @@ function freshState() {
       tier5: false, tier6: false, merges25: false, orders10: false, coins1000: false, line: false },
     daily: { last: "", streak: 0 },   // daily bonus: last claim date string, current streak
     maxTier: 1, lastSeen: Date.now(), sound: true,
-    flags: { collDone: false, rateAsked: false }, // one-time celebrations (full collection, rate prompt)
+    flags: { collDone: false, rateAsked: false, // one-time celebrations (full collection, rate prompt)
+      chapter: null,      // highest story chapter index already seen (null = not yet recorded)
+      supportAt: 0,       // last time the soft support card was shown (ms)
+      doubleDate: "" },   // date string of the last free offline-earnings double
     ads: { stock: 0 },           // last free-stock ad timestamp
     seenHelp: false,
   };
@@ -652,33 +679,79 @@ let rushLeft = 0;                // Collector Rush seconds remaining (runtime on
 let rushNext = RUSH_FIRST;       // seconds until next Collector Rush (runtime only, not saved)
 let lastRushSec = -1, lastRushOn = null;
 
+let lastBackupAt = 0; // runtime only: when the backup slot was last rotated
 function saveLocal() {
   S.lastSeen = Date.now();
-  try { localStorage.setItem(SAVE_KEY, JSON.stringify(S)); } catch (e) { /* storage unavailable */ }
-}
-function loadLocal() {
   try {
-    const raw = localStorage.getItem(SAVE_KEY);
-    if (!raw) return false;
-    const d = JSON.parse(raw);
-    if (!d || d.v !== 1 || !Array.isArray(d.board) || d.board.length !== CELLS) return false;
-    const fresh = freshState();
-    S = Object.assign(fresh, d);
-    S.board = d.board.map((it) => (it && it.line && it.tier) ? it : null);
-    // Merge nested objects onto FRESH defaults, not onto `fresh` itself:
-    // Object.assign(fresh, d) above already overwrote fresh.helpers etc. with
-    // the save's (possibly partial) objects, so merging into them would keep
-    // missing keys undefined instead of defaulting them.
-    const def = freshState();
-    S.helpers = Object.assign(def.helpers, d.helpers || {});
-    S.stats = Object.assign(def.stats, d.stats || {});
-    S.goals = Object.assign(def.goals, d.goals || {});
-    S.daily = Object.assign(def.daily, d.daily || {});
-    S.flags = Object.assign(def.flags, d.flags || {});
-    S.ads = Object.assign(def.ads, d.ads || {});
-    S.orders = Array.isArray(d.orders) ? d.orders.slice(0, 3) : [null, null, null];
-    while (S.orders.length < 3) S.orders.push(null);
-    S.orderTimers = Array.isArray(d.orderTimers) ? d.orderTimers.slice(0, 3) : [0, 0, 0];
+    // Rotating backup: at most once an hour, the previous main save becomes
+    // the backup before we overwrite it. The first save of a session backs
+    // up last session's state, so a corrupted write or a bad import always
+    // has a restore point. (An itch iframe storage wipe still takes both —
+    // that is what the exportable save code is for.)
+    const prev = localStorage.getItem(SAVE_KEY);
+    if (prev && Date.now() - lastBackupAt > 3600000) {
+      localStorage.setItem(SAVE_BACKUP_KEY, prev);
+      lastBackupAt = Date.now();
+    }
+    localStorage.setItem(SAVE_KEY, JSON.stringify(S));
+  } catch (e) { /* storage unavailable */ }
+}
+/* Validate + apply a parsed save object onto fresh defaults. Shared by
+   loadLocal (main + backup slots) and save-code import, so every path
+   gets the same backward-compatibility rules. */
+function applySave(d) {
+  if (!d || d.v !== 1 || !Array.isArray(d.board) || d.board.length !== CELLS) return false;
+  const fresh = freshState();
+  S = Object.assign(fresh, d);
+  S.board = d.board.map((it) => (it && it.line && it.tier) ? it : null);
+  // Merge nested objects onto FRESH defaults, not onto `fresh` itself:
+  // Object.assign(fresh, d) above already overwrote fresh.helpers etc. with
+  // the save's (possibly partial) objects, so merging into them would keep
+  // missing keys undefined instead of defaulting them.
+  const def = freshState();
+  S.helpers = Object.assign(def.helpers, d.helpers || {});
+  S.stats = Object.assign(def.stats, d.stats || {});
+  S.goals = Object.assign(def.goals, d.goals || {});
+  S.daily = Object.assign(def.daily, d.daily || {});
+  S.flags = Object.assign(def.flags, d.flags || {});
+  S.ads = Object.assign(def.ads, d.ads || {});
+  S.orders = Array.isArray(d.orders) ? d.orders.slice(0, 3) : [null, null, null];
+  while (S.orders.length < 3) S.orders.push(null);
+  S.orderTimers = Array.isArray(d.orderTimers) ? d.orderTimers.slice(0, 3) : [0, 0, 0];
+  return true;
+}
+let restoredFromBackup = false;
+function loadLocal() {
+  for (const key of [SAVE_KEY, SAVE_BACKUP_KEY]) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      if (applySave(JSON.parse(raw))) {
+        restoredFromBackup = key === SAVE_BACKUP_KEY;
+        return true;
+      }
+    } catch (e) { /* corrupted slot — fall through to the backup */ }
+  }
+  return false;
+}
+/* Portable save code: "MA1." + base64(UTF-8 JSON). Copy it anywhere safe;
+   paste it back to restore the exact shop, even in another browser. */
+function exportSaveCode() {
+  saveLocal();
+  return "MA1." + btoa(unescape(encodeURIComponent(JSON.stringify(S))));
+}
+function importSaveCode(code) {
+  try {
+    const clean = String(code || "").trim().replace(/\s+/g, "");
+    const b64 = clean.startsWith("MA1.") ? clean.slice(4) : clean;
+    if (!b64) return false;
+    const d = JSON.parse(decodeURIComponent(escape(atob(b64))));
+    if (!applySave(d)) return false;
+    selected = -1;
+    ensureOrders();
+    lastBackupAt = 0; // next save rotates the pre-import save into the backup slot
+    saveLocal();
+    refresh(true);
     return true;
   } catch (e) { return false; }
 }
@@ -1283,10 +1356,18 @@ function sellTierOnes() {
 }
 /* ---------- daily bonus (one claim per calendar day, streak grows the reward) ---------- */
 function todayStr(d) { return (d || new Date()).toDateString(); }
+/* The bonus grows with the shop, not just the streak: a flat 50–200 coins
+   is invisible once tier-5 items sell for 80. Scale = 1 + (highest tier − 1)
+   + half a point per helper level, capped at 10x. A brand-new shop still
+   sees the original 50–200. */
+function dailyScale() {
+  const levels = S.helpers.clerk + S.helpers.stock + S.helpers.charm;
+  return Math.min(10, 1 + (S.maxTier - 1) + levels * 0.5);
+}
 function nextDailyReward() {
   const y = new Date(Date.now() - 86400000).toDateString();
   const nextStreak = (S.daily.last === y) ? Math.min(7, (S.daily.streak || 0) + 1) : 1;
-  return { reward: 50 + 25 * (nextStreak - 1), streak: nextStreak };
+  return { reward: Math.round((50 + 25 * (nextStreak - 1)) * dailyScale()), streak: nextStreak };
 }
 function dailyClaimable() { return (S.daily.last || "") !== todayStr(); }
 function claimDaily() {
@@ -1315,6 +1396,19 @@ function floatText(cellIdx, text) {
 function renderCoins() {
   $("coinPill").innerHTML = ICONS.coin() + `<span>${fmt(S.coins)}</span>`;
 }
+/* First mergeable pair on the board (same line + tier), or null. Drives the
+   first-minute tutorial pulse and the specific first-goal hint. */
+function firstMergePair() {
+  const seen = {};
+  for (let i = 0; i < CELLS; i++) {
+    const it = S.board[i];
+    if (!it) continue;
+    const k = it.line + "-" + it.tier;
+    if (seen[k] !== undefined) return [seen[k], i];
+    seen[k] = i;
+  }
+  return null;
+}
 function renderBoard() {
   const b = $("board");
   if (b.querySelectorAll(".cell").length !== CELLS) {
@@ -1329,6 +1423,7 @@ function renderBoard() {
     }
   }
   const cells = b.querySelectorAll(".cell");
+  const tutPair = !S.goals.merge ? firstMergePair() : null;
   for (let i = 0; i < CELLS; i++) {
     const cell = cells[i];
     const it = S.board[i];
@@ -1337,6 +1432,7 @@ function renderBoard() {
     cell.classList.toggle("filled", !!it);
     cell.classList.toggle("golden", !!(it && it.golden));
     cell.classList.toggle("selected", selected === i);
+    cell.classList.toggle("tutorial", !!(tutPair && (i === tutPair[0] || i === tutPair[1])));
     const match = selected >= 0 && it && S.board[selected] &&
       it.line === S.board[selected].line && it.tier === S.board[selected].tier && i !== selected;
     cell.classList.toggle("match", !!match);
@@ -1431,6 +1527,7 @@ function renderColl() {
       bonus: 0,
       shareGoalText: null,
     });
+    queueSupportCard(); // peak-delight moment; waits for the celebration to close
   }
   wrap.innerHTML = "";
   for (const line of LINES) {
@@ -1459,8 +1556,13 @@ function renderHint() {
   const hint = $("hintBar");
   const done = S.goals;
   let msg;
-  if (!done.merge) msg = "Drag one treasure onto a matching one — or tap two — to merge them into something better!";
-  else if (!done.sell) msg = "Nice merge! Tap an item, then Sell it — or fill a customer order for a bonus.";
+  if (!done.merge) {
+    const pair = firstMergePair();
+    msg = pair
+      ? `Merge two ${tierName(S.board[pair[0]].line, S.board[pair[0]].tier)}s! Drag one onto the other — or tap both.`
+      : "Rummage for treasures, then merge two matching ones into something better!";
+  }
+  else if (!done.sell) msg = "Nice merge! Tap an item, then Sell it to open the shop.";
   else if (!done.order) msg = "Customers pay extra. Tap a green READY order to deliver the item they want.";
   else if (!done.clerk) msg = `Save up ${HELPERS.clerk.costs[S.helpers.clerk]} coins and hire the Clerk — every sale you make earns +10%.`;
   else {
@@ -1482,7 +1584,7 @@ function renderDaily() {
     btn.innerHTML = `${ICONS.sparkle()} Daily Bonus +${fmt(reward)}`;
     btn.disabled = false;
     btn.classList.add("daily-glow");
-    btn.title = `Day ${streak} of your streak — come back tomorrow for more`;
+    btn.title = `Day ${streak} of your streak — the bonus grows with your streak and your shop`;
   } else {
     btn.innerHTML = `${ICONS.check()} Daily ✓ Day ${S.daily.streak || 1}`;
     btn.disabled = true;
@@ -1568,8 +1670,10 @@ function tickRush(dt) {
   if (active !== lastRushOn || sec !== lastRushSec) renderRush();
 }
 function refresh(light) {
+  document.body.classList.toggle("early", !S.goals.sell);
   renderCoins(); renderBoard(); renderSelBar(); renderOrders(); renderHelpers();
   renderColl(); renderStats(); renderHint(); renderGoals(); renderRummage(); renderStory(); renderDaily(); renderRush();
+  checkChapterAdvance();
   if (!light) saveLocal();
 }
 
@@ -1708,18 +1812,25 @@ function onDragCancel() {
 function showModal(html, modalCls) {
   $("modalRoot").innerHTML = `<div class="overlay"><div class="modal${modalCls ? " " + modalCls : ""}">${html}</div></div>`;
 }
-function closeModal() { $("modalRoot").innerHTML = ""; }
+let pendingSupport = false; // support card waiting for the current modal to close
+function closeModal() {
+  $("modalRoot").innerHTML = "";
+  if (pendingSupport) {
+    pendingSupport = false;
+    setTimeout(() => { if (!$("modalRoot").innerHTML) showSupportCard(); }, 400);
+  }
+}
 function buildShareText(goalText) {
   const lead = goalText
     ? `I just completed '${goalText}' in Merge Attic — Cozy Antique Shop!`
     : "I found all 18 golden treasures in Merge Attic — Cozy Antique Shop!";
   return `${lead} ${fmt(S.coins)} coins, ${Object.keys(S.goldens).length} golden treasures found. Play free: ${SHARE_URL}`;
 }
-function copyShareText(text) {
+function copyShareText(text, okMsg) {
   if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
     try {
       const p = navigator.clipboard.writeText(text);
-      toast("Copied to clipboard — share your attic!");
+      toast(okMsg || "Copied to clipboard — share your attic!");
       if (p && typeof p.catch === "function") p.catch(() => toast("Could not copy to clipboard"));
       return;
     } catch (e) { /* fall through */ }
@@ -1755,6 +1866,83 @@ function showCelebrationModal({ grand, heading, body, bonus, shareGoalText }) {
   $("celebKeep").addEventListener("click", closeModal);
   $("celebShare").addEventListener("click", () => shareProgress(buildShareText(shareGoalText)));
 }
+/* Soft support card: shown only at peak-delight moments (a later story
+   chapter unlocking, the full Golden Collection), at most once a week,
+   never during play. The game is free; the itch.io page takes tips. */
+function queueSupportCard() {
+  if (Date.now() - (S.flags.supportAt || 0) < 7 * 86400000) return;
+  if ($("modalRoot").innerHTML) { pendingSupport = true; return; }
+  showSupportCard();
+}
+function showSupportCard() {
+  S.flags.supportAt = Date.now();
+  saveLocal();
+  showModal(`
+    <div class="bigicon">${ICONS.heart()}</div>
+    <h2>Enjoying the attic?</h2>
+    <p>Merge Attic is free, made by one person. If the little shop made you smile, a tip on itch.io keeps the attic lights on — no pressure, ever.</p>
+    <div class="mrow">
+      <button class="btn green" id="supYes">${ICONS.heart()} Support on itch.io</button>
+      <button class="btn ghost" id="supNo">Maybe later</button>
+    </div>`);
+  const ov = $("modalRoot").querySelector(".overlay");
+  if (ov) ov.addEventListener("click", (e) => { if (e.target === ov) closeModal(); });
+  $("supNo").addEventListener("click", closeModal);
+  $("supYes").addEventListener("click", () => {
+    window.open(SHARE_URL, "_blank");
+    closeModal();
+  });
+}
+/* Story-chapter advance = a celebration moment. Chapters 1–3 unlock in the
+   first minutes (too early to ask for anything); from Chapter 4 on, queue
+   the support card. First sighting just records the chapter silently, so
+   returning players are never greeted with an ask for old progress. */
+function checkChapterAdvance() {
+  const idx = STORY_CHAPTERS.indexOf(currentChapter());
+  if (S.flags.chapter === null || S.flags.chapter === undefined) { S.flags.chapter = idx; return; }
+  if (idx > S.flags.chapter) {
+    S.flags.chapter = idx;
+    if (idx >= 3) queueSupportCard();
+  }
+}
+/* Save-code modal: export the current shop as copy-paste text, or import
+   one back. Progress also auto-saves in this browser (with a backup slot). */
+function showSaveModal() {
+  showModal(`
+    <div class="bigicon">${ICONS.save()}</div>
+    <h2>Your save</h2>
+    <p>Progress auto-saves in this browser. Keep a save code somewhere safe and you can restore this exact shop anytime — even in another browser.</p>
+    <p class="save-label">Your save code</p>
+    <textarea class="savecode" id="saveExport" readonly></textarea>
+    <div class="mrow" style="margin-bottom:14px">
+      <button class="btn blue" id="saveCopy">Copy save code</button>
+    </div>
+    <p class="save-label">Restore from a save code</p>
+    <textarea class="savecode" id="saveImport" placeholder="Paste a save code here..."></textarea>
+    <div class="mrow">
+      <button class="btn green" id="saveDoImport">Restore shop</button>
+      <button class="btn brass" id="saveClose">Keep playing</button>
+    </div>
+    <p class="fineprint">Restoring replaces the current shop. Your previous shop stays in the backup slot.</p>`);
+  $("saveExport").value = exportSaveCode();
+  const ov = $("modalRoot").querySelector(".overlay");
+  if (ov) ov.addEventListener("click", (e) => { if (e.target === ov) closeModal(); });
+  $("saveClose").addEventListener("click", closeModal);
+  $("saveCopy").addEventListener("click", () => {
+    const ta = $("saveExport");
+    ta.select();
+    copyShareText(ta.value, "Save code copied — keep it somewhere safe!");
+  });
+  $("saveDoImport").addEventListener("click", () => {
+    if (importSaveCode($("saveImport").value)) {
+      closeModal();
+      toast("Shop restored from save code!");
+    } else {
+      SoundFX.denied();
+      toast("That save code does not look right — check and try again");
+    }
+  });
+}
 function showGoldenModal(line, tier) {
   const key = `${line}-${tier}`;
   // First golden ever: the most delightful moment in the game — ask once,
@@ -1788,17 +1976,27 @@ function showLoreModal(line, tier) {
   $("lmOk").addEventListener("click", closeModal);
 }
 function showWelcomeBack(amount) {
+  // One free double per calendar day — the return ritual, no ad required.
+  // Further doubles the same day still go through the rewarded ad.
+  const freeDouble = S.flags.doubleDate !== todayStr();
   showModal(`
     <div class="bigicon">${ICONS.coin()}</div>
     <h2>Welcome back!</h2>
     <p>While you were away, your shop kept trading. Your helpers earned you <b>${fmt(amount)} coins</b> (50% rate).</p>
     <div class="mrow">
-      <button class="btn green" id="wbDouble">Double it (ad)</button>
+      <button class="btn green" id="wbDouble">${freeDouble ? `Double it — free today!` : `Double it (ad)`}</button>
       <button class="btn brass" id="wbOk">Collect ${fmt(amount)}</button>
     </div>
-    <p class="fineprint">Offline earnings are capped at 8 hours.</p>`);
+    <p class="fineprint">Offline earnings are capped at 8 hours. Your first double each day is free.</p>`);
   $("wbOk").addEventListener("click", () => { gain(amount); closeModal(); refresh(true); });
   $("wbDouble").addEventListener("click", (e) => {
+    if (freeDouble) {
+      S.flags.doubleDate = todayStr();
+      gain(amount * 2);
+      toast(`Doubled! +${fmt(amount * 2)} coins`);
+      saveLocal(); closeModal(); refresh(true);
+      return;
+    }
     playAd(e.currentTarget, 3, () => { gain(amount * 2); toast(`Doubled! +${fmt(amount * 2)} coins`); closeModal(); refresh(true); });
   });
 }
@@ -1813,8 +2011,11 @@ function showHelp() {
       <div>${ICONS.order()}<span><b>Fill customer orders</b> for bonus coins — tap a green READY order to deliver.</span></div>
       <div>${ICONS.clerk()}<span><b>Hire helpers</b> — the Clerk makes every sale worth more, the Stock Boy restocks, and the Lucky Charm raises your golden odds. They keep working while you are away.</span></div>
       <div>${ICONS.clock()}<span><b>Collector Rush</b> — arrives 3 minutes after you open the shop, then every 15 minutes for 60 seconds: golden odds jump to 10% and every sale earns +25% (stacking with the Clerk).</span></div>
+      <div>${ICONS.sparkle()}<span><b>Daily bonus &amp; offline earnings</b> — claim a bonus every day; it grows with your streak <i>and</i> your shop. While you are away the shop keeps trading at 50% (up to 8 hours), and your first double each day is free.</span></div>
       <div>${ICONS.check()}<span><b>Goals &amp; Collection</b> — completing a goal or all 18 golden treasures shows a celebration you can share.</span></div>
+      <div>${ICONS.save()}<span><b>Your save</b> — progress auto-saves in this browser. Tap the save icon (top right) to copy a save code or restore one, handy if you switch browsers.</span></div>
     </div>
+    <p>Merge Attic is free. If it made you smile, a tip on itch.io keeps the attic lights on.</p>
     <div class="mrow"><button class="btn brass" id="helpOk">Start merging!</button></div>`);
   $("helpOk").addEventListener("click", closeModal);
 }
@@ -1915,7 +2116,9 @@ function updateSoundBtn() { $("soundBtn").innerHTML = ICONS[S.sound ? "speaker" 
 function boot() {
   $("logoIcon").innerHTML = ICONS.key();
   $("helpBtn").innerHTML = ICONS.help();
+  $("saveBtn").innerHTML = ICONS.save();
   const hadSave = loadLocal();
+  if (restoredFromBackup) setTimeout(() => toast("Restored your shop from the backup save"), 800);
   ensureOrders();
   updateSoundBtn();
   refresh(true);
@@ -1946,6 +2149,7 @@ function boot() {
     });
   });
   $("helpBtn").addEventListener("click", showHelp);
+  $("saveBtn").addEventListener("click", showSaveModal);
   $("soundBtn").addEventListener("click", () => {
     S.sound = !S.sound;
     updateSoundBtn();

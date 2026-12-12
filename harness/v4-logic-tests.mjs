@@ -148,6 +148,7 @@ function makeCtx(src, hook, opts = {}) {
     return null;
   }
   const documentStub = {
+    body: new El("body"), // v7: refresh() toggles body.early
     getElementById: (id) => findByIdInTrees(id) || (byId[id] ||= new El("div")),
     querySelector: (sel) => {
       if (sel === ".board-wrap") return wrap;
@@ -888,7 +889,8 @@ test("help modal mentions goal celebration + sharing and save format is unchange
   ok(helpHtml.includes("goal") && helpHtml.includes("celebration") && helpHtml.includes("share"),
     "help modal explains that completing a goal shows a celebration you can share");
   const S = T.freshState();
-  eq(Object.keys(S.flags).sort().join(","), "collDone,rateAsked", "no new persisted flags added");
+  // v7 added chapter/supportAt/doubleDate (defaulted on load; old saves still load — see v7 tests).
+  eq(Object.keys(S.flags).sort().join(","), "chapter,collDone,doubleDate,rateAsked,supportAt", "persisted flags = v6 set + v7 additions");
 });
 
 /* ---------- summary ---------- */
